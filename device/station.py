@@ -27,6 +27,7 @@ Start by hand (from the repo folder, venv on):  python device/station.py
 import json
 import logging
 import os
+import queue
 import signal
 import sys
 import threading
@@ -85,6 +86,11 @@ BUFFER_MAX = 1000        # messages kept while the back end is down
 DEBOUNCE = 0.05          # seconds: button changes closer together are contact bounce
 
 STATUS_TOPIC = f"pollinator/{STATION_ID}/status"
+CMD_LED_TOPIC = f"pollinator/{STATION_ID}/cmd/led"
+MQTT_CLIENT_ID = "pollinator-device"   # docs/data-model.md (MQTT section)
+
+FULL_HOLD = 3.0          # seconds the full bar is shown when a plant is earned
+REJECT_BLINK_MAX_AGE = 10  # s: only blink for a rejected press that just happened
 
 logging.basicConfig(
     level=logging.INFO,
@@ -139,6 +145,7 @@ class Hardware:
         self.bme = None
         if self.bus:
             self.bme = self._try_open("BME280 (0x76/0x77)", lambda: sensors.BME280(self.bus))
+        self.bar = self._try_open("LED bar (D18)", lambda: sensors.LedBar(GPIO))           
 
     @staticmethod
     def _try_open(name, make):
@@ -277,11 +284,12 @@ class ApiSender:
     later (with their original timestamp). The buffer is lost on restart.
     """
 
-    def __init__(self):
+    def __init__(self, on_rejected=None):
         self.buffer = deque()
         self.cond = threading.Condition()
         self.session = requests.Session()
         self.offline = False
+        self.on_rejected = on_rejected   # called when a fresh press is rejected (#28)
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
@@ -311,6 +319,18 @@ class ApiSender:
             with self.cond:
                 if self.buffer and self.buffer[0] is item:
                     self.buffer.popleft()
+
+    def _rejected(self, timestamp):
+        """Blink the LED bar for a rejected press, but only if it just happened.
+
+        A press that waited in the offline buffer for minutes should not make
+        the bar blink now, when the visitor has long gone.
+        """
+        if self.on_rejected is None:
+            return
+        pressed = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if (datetime.now(timezone.utc) - pressed).total_seconds() <= REJECT_BLINK_MAX_AGE:
+            self.on_rejected()
 
     def _post(self, path, body):
         """True = done (sent or rejected for good), False = try again later."""
@@ -345,6 +365,8 @@ class ApiSender:
                 answer = response.json()
                 log.info("Press %s -> %s, count %s/%s", body["timestamp"], answer["result"],
                          answer["count"], answer["presses_per_plant"])
+                if answer["result"] != "accepted":
+                    self._rejected(body["timestamp"])
             except (ValueError, KeyError) as err:
                 log.warning("Press %s sent, but the answer looked wrong (%s)", body["timestamp"], err)
         else:
@@ -352,23 +374,107 @@ class ApiSender:
             log.info("Reading sent: %s", ", ".join(fields))
         return True
 
+# LED bar (#28)
+
+class LedBarController:
+    """Shows the progress toward the next plant on the LED bar.
+
+    The MQTT thread (cmd/led) and the sending thread (rejected press) only put
+    events into a queue. One worker thread is the only one that writes to the
+    bar, so two threads never send bits to the chip at the same time.
+    """
+
+    def __init__(self, bar):
+        self.bar = bar               # sensors.LedBar, or None if it did not open
+        self.events = queue.Queue()
+        self.level = 0
+        self.maximum = 10
+        self._thread = None
+
+    def start(self):
+        if self.bar is None:
+            log.warning("LED bar not available: LED commands are received but not shown.")
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def set_level(self, level, maximum):
+        """New level from the back end (cmd/led)."""
+        self.events.put(("level", level, maximum))
+
+    def blink_rejected(self):
+        """A press was rejected (cooldown / daily cap): blink, level stays the same."""
+        self.events.put(("reject",))
+
+    def stop(self):
+        if self._thread is None:
+            return
+        self.events.put(("stop",))
+        self._thread.join(timeout=FULL_HOLD + 2)
+
+    def _run(self):
+        while True:
+            event = self.events.get()
+            try:
+                if event[0] == "stop":
+                    self.bar.show(0)
+                    return
+                if event[0] == "level":
+                    _, self.level, self.maximum = event
+                    if self.maximum > 0 and self.level >= self.maximum:
+                        self._plant_earned()
+                    else:
+                        self.bar.show(sensors.segments_for(self.level, self.maximum))
+                elif event[0] == "reject":
+                    self._blink()
+            except Exception:
+                log.exception("LED bar error, ignored")
+
+    def _current(self):
+        return sensors.segments_for(self.level, self.maximum)
+
+    def _plant_earned(self):
+        """Full bar, blinking, held for FULL_HOLD seconds.
+
+        The back end sends "level = max" and right after it "level = 0". The 0
+        waits in the queue meanwhile, so visitors really see the full bar.
+        """
+        log.info("Plant earned: showing the full LED bar for %.0f s", FULL_HOLD)
+        end = time.monotonic() + FULL_HOLD
+        while time.monotonic() < end:
+            self.bar.show(sensors.BAR_SEGMENTS)
+            time.sleep(0.3)
+            self.bar.show(0)
+            time.sleep(0.2)
+        self.bar.show(sensors.BAR_SEGMENTS)
+
+    def _blink(self):
+        """Flash the whole bar twice, then show the current level again."""
+        for _ in range(2):
+            self.bar.show(sensors.BAR_SEGMENTS)
+            time.sleep(0.15)
+            self.bar.show(self._current())
+            time.sleep(0.15)
 
 # Station status (MQTT)
 
 class StatusPublisher:
     """Publishes the station status (retained) and sets the last will."""
 
-    def __init__(self):
+    def __init__(self, on_led=None):
         self.locker = "locked"   # TODO(#41): set from the servo state
         self.stopping = False    # True while we disconnect on purpose
+        self.on_led = on_led     # called with (level, maximum) for each new cmd/led
+        self._seen_ids = deque(maxlen=100)   # QoS 1 can deliver a command twice
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
-                                  client_id=f"device-{STATION_ID}")
+                                  client_id=MQTT_CLIENT_ID)
         # Sent by the broker if the script disappears without saying goodbye
         self.client.will_set(STATUS_TOPIC,
                              json.dumps({"station_id": STATION_ID, "online": False}),
                              qos=0, retain=True)
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
+        self.client.on_message = self._on_message
 
     def start(self):
         # connect_async + loop_start: the script keeps running if the broker is
@@ -381,11 +487,44 @@ class StatusPublisher:
             log.warning("MQTT connect failed: %s", reason_code)
             return
         log.info("MQTT connected to %s:%d", BROKER_HOST, BROKER_PORT)
-        self.publish(online=True)          # also after every reconnect
+        # Subscribe BEFORE saying "online": the back end answers "online: true"
+        # with the current LED level, and we must already be listening.
+        # (Also after every reconnect: the broker forgets subscriptions.)
+        client.subscribe(CMD_LED_TOPIC, qos=1)
+        self.publish(online=True)
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
         if not self.stopping:
             log.warning("MQTT disconnected (%s), reconnecting...", reason_code)
+
+    def _on_message(self, client, userdata, message):
+        # Runs in paho's thread: never let an error escape, or no more messages arrive.
+        try:
+            if message.topic == CMD_LED_TOPIC:
+                self._handle_led(message.payload)
+        except Exception:
+            log.exception("Error while handling MQTT message on %s, ignored", message.topic)
+
+    def _handle_led(self, payload):
+        """cmd/led: {"command_id", "timestamp", "level", "max"} (docs/data-model.md)."""
+        try:
+            command = json.loads(payload)
+            command_id = command["command_id"]
+            level = int(command["level"])
+            maximum = int(command["max"])
+        except (ValueError, KeyError, TypeError) as err:
+            log.warning("Ignored bad cmd/led message (%s): %r", err, payload[:200])
+            return
+        if level < 0 or maximum <= 0:
+            log.warning("Ignored cmd/led with level %d of %d", level, maximum)
+            return
+        if command_id in self._seen_ids:
+            log.info("cmd/led %s already handled, ignored", command_id)
+            return
+        self._seen_ids.append(command_id)
+        log.info("LED command: level %d of %d", level, maximum)
+        if self.on_led:
+            self.on_led(level, maximum)
 
     def publish(self, online):
         message = {"station_id": STATION_ID, "timestamp": utc_now_iso(),
@@ -411,9 +550,11 @@ def main():
     log.info("Intervals (s): %s", INTERVALS)
 
     hw = Hardware()
-    sender = ApiSender()
+    led = LedBarController(hw.bar)
+    led.start()
+    sender = ApiSender(on_rejected=led.blink_rejected)
     sender.start()
-    status = StatusPublisher()
+    status = StatusPublisher(on_led=led.set_level)
     status.start()
     sgp = Sgp30Reader(hw)
     sgp.start()
@@ -507,6 +648,7 @@ def main():
         log.info("Stopping (Ctrl+C)...")
     finally:
         status.stop()
+        led.stop()
         hw.close()
         waiting = len(sender.buffer)
         if waiting:

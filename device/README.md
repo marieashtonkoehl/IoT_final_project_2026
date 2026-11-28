@@ -63,7 +63,7 @@ Bar full!
 - ignores the PIR for the first 60 s after start (warm-up), so `motion_count_10min` is `null` during that time
 - does not decide anything itself: cooldown, daily cap and plants are decided by the back end
 
-LED bar commands (#28) and the latch (#41) are not included yet.
+The latch (#41) is not included yet.
 
 ### Run it by hand
 
