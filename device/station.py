@@ -449,12 +449,13 @@ class LedBarController:
         self.bar.show(sensors.BAR_SEGMENTS)
 
     def _blink(self):
-        """Flash the whole bar twice, then show the current level again."""
+        """Blink the whole bar twice (all off / all on), then show the current level again."""
         for _ in range(2):
+            self.bar.show(0)
+            time.sleep(0.15)
             self.bar.show(sensors.BAR_SEGMENTS)
             time.sleep(0.15)
-            self.bar.show(self._current())
-            time.sleep(0.15)
+        self.bar.show(self._current())
 
 # Station status (MQTT)
 
