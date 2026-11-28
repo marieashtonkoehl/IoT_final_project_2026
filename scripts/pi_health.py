@@ -76,16 +76,26 @@ def main():
         return 0
 
     # Imported here, so --print also works without paho installed.
-    import paho.mqtt.publish as publish
+    import paho.mqtt.client as mqtt
 
+    # One short connection: connect, send, disconnect. (Not paho's
+    # publish.single(): it logs a misleading "Client is not connected" error
+    # after every successful send.)
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=CLIENT_ID)
     try:
-        # One short connection: connect, send, disconnect.
-        publish.single(TOPIC, payload, qos=0, retain=False,
-                       hostname=BROKER_HOST, port=BROKER_PORT, client_id=CLIENT_ID)
+        client.connect(BROKER_HOST, BROKER_PORT, keepalive=10)
+        client.loop_start()
+        info = client.publish(TOPIC, payload, qos=0, retain=False)
+        info.wait_for_publish(timeout=5)
+        if not info.is_published():
+            raise TimeoutError("broker did not take the message within 5 s")
     except Exception as err:   # broker down, wrong host / port...
         print(f"{datetime.now():%Y-%m-%d %H:%M:%S} ERROR not sent to "
               f"{BROKER_HOST}:{BROKER_PORT}: {err}")
         return 1
+    finally:
+        client.disconnect()
+        client.loop_stop()
 
     print(f"{datetime.now():%Y-%m-%d %H:%M:%S} sent {payload}")
     return 0
