@@ -390,6 +390,7 @@ class LedBarController:
         self.level = 0
         self.maximum = 10
         self._thread = None
+        self._blink_waiting = threading.Event()   # a blink is already in the queue
 
     def start(self):
         if self.bar is None:
@@ -403,7 +404,14 @@ class LedBarController:
         self.events.put(("level", level, maximum))
 
     def blink_rejected(self):
-        """A press was rejected (cooldown / daily cap): blink, level stays the same."""
+        """A press was rejected (cooldown / daily cap): blink, level stays the same.
+
+        If a blink is already waiting, don't queue another one: a visitor
+        pressing 10 times in a row should get a short blink, not 6 s of blinking.
+        """
+        if self._blink_waiting.is_set():
+            return
+        self._blink_waiting.set()
         self.events.put(("reject",))
 
     def stop(self):
@@ -426,6 +434,7 @@ class LedBarController:
                     else:
                         self.bar.show(sensors.segments_for(self.level, self.maximum))
                 elif event[0] == "reject":
+                    self._blink_waiting.clear()
                     self._blink()
             except Exception:
                 log.exception("LED bar error, ignored")
