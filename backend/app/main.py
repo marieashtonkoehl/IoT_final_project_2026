@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import logging_setup, mqtt, rules, storage
 from app.config import REPO_ROOT, settings
-from app.models import HealthOut, PressIn, PressOut, ReadingIn, ReadingOut, StatusOut
+from app.models import HealthOut, PiStatusOut, PressIn, PressOut, ReadingIn, ReadingOut, StatusOut
 from app.conditions import air_quality_level, pollinator_level
 
 log = logging.getLogger(__name__)
@@ -364,7 +364,28 @@ def get_conditions() -> dict:
         "air_quality": air_quality_level(r.get("tvoc_ppb"), r.get("eco2_ppm")),
     }
 
-
+@app.get(
+    "/pi-status",
+    response_model=PiStatusOut,
+    tags=["web page"],
+    summary="Latest Pi health: CPU temperature, load, disk",
+    description=(
+        "Newest values from the Pi status script (cron every 5 min, MQTT "
+        "`pi_health`, stored in InfluxDB `pi_status`): `cpu_temp_c`, "
+        "`cpu_load_1m`, `disk_used_pct` and their `timestamp`. All `null` "
+        "until the first message is stored.\n\n"
+        "No login yet (issue #60)."
+    ),
+    responses=DATABASE_DOWN_RESPONSE,
+)
+def get_pi_status() -> PiStatusOut:
+    latest = storage.get_latest_pi_status(settings.station_id) or {}
+    return PiStatusOut(
+        timestamp=latest.get("time"),
+        cpu_temp_c=latest.get("cpu_temp_c"),
+        cpu_load_1m=latest.get("cpu_load_1m"),
+        disk_used_pct=latest.get("disk_used_pct"),
+    )
 # Web page
 
 # Serve the files in frontend/ at "/" (html=True: "/" shows index.html).

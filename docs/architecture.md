@@ -107,7 +107,7 @@ Used by the web page (login required, except `/health`):
 | GET | `/history/{field}?from=&to=&every=` | Time series for one sensor field (e.g. `temperature_c`), averaged per `every` (e.g. `15m`) |
 | GET | `/footfall?from=&to=` | PIR counts per interval |
 | GET | `/rewards?from=&to=` | Unlocks: time, trigger, presses in cycle |
-| GET | `/pi-status` | Latest Pi health: CPU temperature, load, disk |
+| GET | `/pi-status` | Latest Pi health: CPU temperature, load, disk, and when it was measured (issue #38) |
 | GET | `/report` | Averages, medians, trends (issue #44) |
 | GET / PUT | `/settings` | Read / change cooldown, daily cap, presses per plant |
 | POST | `/locker/unlock` | Manual unlock |

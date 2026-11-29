@@ -214,6 +214,17 @@ class MemoryStore:
         presses = self._presses(station_id)
         return presses[-1]["fields"]["progress_count"] if presses else None
 
+    def latest_pi_status(self, station_id: str) -> Optional[dict]:
+        points = [
+            r
+            for r in self.records
+            if r["measurement"] == "pi_status" and r["tags"]["station_id"] == station_id
+        ]
+        if not points:
+            return None
+        newest = max(points, key=lambda r: r["time"])
+        return {"time": newest["time"], **newest["fields"]}  
+
 
 
 # Building Flux queries (plain text, no database needed, easy to test)
@@ -327,6 +338,25 @@ def newest_progress_query(bucket: str, station_id: str) -> str:
 
 
 
+def latest_pi_status_query(bucket: str, station_id: str) -> str:
+    """Query: the newest value of each Pi health field of the station (#38).
+
+    One series per field (cpu_temp_c, cpu_load_1m, disk_used_pct), so last()
+    gives the newest value of each. `pi_status` has no `result` tag (see
+    KEEP_USED_COLUMNS above), so _field can be kept as well.
+    """
+    condition = (
+        f"r._measurement == {flux_string('pi_status')}"
+        f" and r.station_id == {flux_string(station_id)}"
+    )
+    return f"""
+from(bucket: {flux_string(bucket)})
+  |> range(start: {flux_time(RANGE_START)}, stop: {flux_time(RANGE_STOP)})
+  |> filter(fn: (r) => {condition})
+  |> last()
+  |> keep(columns: ["_time", "_field", "_value"])
+"""
+
 # Store 2: InfluxDB (main one)
 
 
@@ -398,6 +428,15 @@ class InfluxStore:
         rows = self.query(newest_progress_query(self.bucket, station_id))
         return int(rows[-1].get_value()) if rows else None
 
+
+    def latest_pi_status(self, station_id: str) -> Optional[dict]:
+        rows = self.query(latest_pi_status_query(self.bucket, station_id))
+        if not rows:  # no Pi health message stored yet
+            return None
+        latest = {row.get_field(): row.get_value() for row in rows}
+        # All three fields come from the same message, so they share one time.
+        latest["time"] = max(row.get_time() for row in rows).astimezone(timezone.utc)
+        return latest
 
 
 # The functions main.py uses
@@ -501,3 +540,10 @@ def save_reading(reading: ReadingIn) -> None:
 def save_pi_health(health: PiHealthIn) -> None:
     """Write one Pi health message to `pi_status`."""
     _store().write([pi_status_record(health)])
+
+def get_latest_pi_status(station_id: str) -> Optional[dict]:
+    """Newest Pi health values, or None if none is stored yet.
+
+    {"time": datetime (UTC), "cpu_temp_c": 52.3, "cpu_load_1m": 0.41, "disk_used_pct": 23.7}
+    """
+    return _store().latest_pi_status(station_id)
