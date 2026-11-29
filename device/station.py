@@ -14,7 +14,7 @@ deploy/pollinator-device.service). It:
   PIR can trigger falsely while it settles).
 - publishes the station status on MQTT pollinator/<station_id>/status
   (retained), with a last will that says online = false.
-  - night mode (#57): when the light sensor stays below NIGHT_LIGHT_PCT, the
+- night mode (#57): when the light sensor stays below NIGHT_LIGHT_PCT, the
   LED bar and the button LED stay off and presses are ignored (not sent).
   Timed readings go on as usual.
 
@@ -80,6 +80,7 @@ INTERVALS = {
 # presses ignored. Empty = 10 (same "dark" limit as backend/app/conditions.py).
 # 0 = night mode off (e.g. for a demo in a dark room).
 NIGHT_LIGHT_PCT = int(os.getenv("NIGHT_LIGHT_PCT", "").strip() or 10)
+
 # Sensors sent with every button press (PIR is added separately)
 PRESS_GROUPS = {"temp_humidity", "light", "pressure", "soil_moisture", "sgp30"}
 
@@ -542,6 +543,7 @@ class NightMode:
         self.night = not self.night
         return self.night
 
+
 # Station status (MQTT)
 
 class StatusPublisher:
@@ -706,6 +708,7 @@ def main():
                         log.info("Button pressed at %s", timestamp)
                     elif hw.btn_led:
                         hw.btn_led.write(0)
+
             # Night mode (#57): check the light every NIGHT_CHECK_EVERY s
             if NIGHT_LIGHT_PCT > 0 and hw.adc and now >= next_night_check:
                 next_night_check = now + NIGHT_CHECK_EVERY
@@ -720,6 +723,7 @@ def main():
                 elif changed is False:
                     log.info("Day (light %s %%): LEDs on, presses count.", light)
                     led.set_night(False)
+                    
             # PIR: count rising edges (only after the warm-up)
             if hw.pir:
                 if not pir_ready and now >= pir_ready_at:
