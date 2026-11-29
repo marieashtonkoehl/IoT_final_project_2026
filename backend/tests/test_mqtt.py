@@ -404,3 +404,25 @@ def test_app_starts_with_broker_down(monkeypatch):
                                                   broker_port=9))
     with TestClient(app) as client:
         assert client.get("/health").json() == {"status": "ok"}
+
+
+
+# Duplicate presses (issue #81): a resend sends no command
+
+
+def test_same_press_twice_sends_one_led(client, broker):
+    client.post("/presses", json=make_press("2026-11-20T11:00:00Z"))
+    client.post("/presses", json=make_press("2026-11-20T11:00:00Z"))  # resent
+
+    assert [c[0] for c in broker.commands()] == ["led"]
+
+
+def test_duplicate_of_plant_press_sends_only_one_unlock(client, broker):
+    for second in ["00", "20", "40"]:
+        client.post("/presses", json=make_press(f"2026-11-20T11:00:{second}Z"))
+    response = client.post("/presses", json=make_press("2026-11-20T11:00:40Z"))  # resent
+
+    assert response.json()["count"] == 3
+    names = [c[0] for c in broker.commands()]
+    assert names == ["led", "led", "led", "unlock", "led"]  # nothing after the resend
+    assert names.count("unlock") == 1

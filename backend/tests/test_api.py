@@ -338,3 +338,102 @@ def test_status_is_zero_after_a_plant_also_after_restart(client, store):
 
     restart_back_end(store)
     assert client.get("/status").json()["count"] == 0
+
+
+
+# Duplicate presses: the device resends a press after a timeout (issue #81)
+
+
+def test_same_press_sent_twice_is_stored_once(client, store, caplog):
+    first = client.post("/presses", json=make_press("2026-11-20T11:42:05Z"))
+    with caplog.at_level("INFO"):
+        second = client.post("/presses", json=make_press("2026-11-20T11:42:05Z"))
+
+    expected = {"result": "accepted", "count": 1, "presses_per_plant": 3}
+    assert first.json() == expected
+    assert second.json() == expected  # same answer as the first time
+    assert len(stored(store, "presses")) == 1  # no second (cooldown) point
+    assert "Duplicate press 2026-11-20T11:42:05Z ignored (device resent it)" in caplog.text
+    assert client.get("/status").json()["count"] == 1  # count unchanged
+
+
+def test_duplicate_with_fraction_of_a_second_is_detected(client, store):
+    # InfluxDB keeps whole seconds; the comparison must too.
+    client.post("/presses", json=make_press("2026-11-20T11:42:05Z"))
+    response = client.post("/presses", json=make_press("2026-11-20T11:42:05.300Z"))
+    assert response.json()["result"] == "accepted"
+    assert len(stored(store, "presses")) == 1
+
+
+def test_duplicate_with_other_time_zone_is_detected(client, store):
+    # 12:42:05+01:00 is the same moment as 11:42:05Z
+    client.post("/presses", json=make_press("2026-11-20T11:42:05Z"))
+    response = client.post("/presses", json=make_press("2026-11-20T12:42:05+01:00"))
+    assert response.json()["result"] == "accepted"
+    assert len(stored(store, "presses")) == 1
+
+
+def test_press_1_second_later_is_still_cooldown(client, store):
+    client.post("/presses", json=make_press("2026-11-20T11:42:05Z"))
+    response = client.post("/presses", json=make_press("2026-11-20T11:42:06Z"))
+    assert response.json() == {"result": "cooldown", "count": 1, "presses_per_plant": 3}
+    assert [p["tags"]["result"] for p in stored(store, "presses")] == ["accepted", "cooldown"]
+
+
+def test_first_press_ever_is_not_a_duplicate(client, store):
+    assert storage.get_last_accepted_time("deusto-ria-01") is None
+    response = client.post("/presses", json=make_press("2026-11-20T11:42:05Z"))
+    assert response.json() == {"result": "accepted", "count": 1, "presses_per_plant": 3}
+    assert len(stored(store, "presses")) == 1
+
+
+def test_duplicate_of_plant_press_answers_full_count(client, store):
+    for second in ["00", "20", "40"]:
+        client.post("/presses", json=make_press(f"2026-11-20T11:00:{second}Z"))
+
+    response = client.post("/presses", json=make_press("2026-11-20T11:00:40Z"))
+    # Same as the first answer (3 of 3), although the count is already back at 0.
+    assert response.json() == {"result": "accepted", "count": 3, "presses_per_plant": 3}
+    assert len(stored(store, "presses")) == 3
+    assert client.get("/status").json()["count"] == 0
+
+
+def test_duplicate_is_detected_after_restart(client, store):
+    client.post("/presses", json=make_press("2026-11-20T11:00:00Z"))
+    client.post("/presses", json=make_press("2026-11-20T11:00:20Z"))
+    restart_back_end(store)
+
+    response = client.post("/presses", json=make_press("2026-11-20T11:00:20Z"))
+    assert response.json() == {"result": "accepted", "count": 2, "presses_per_plant": 3}
+    assert len(stored(store, "presses")) == 2
+
+
+class SavesButTimesOut(storage.MemoryStore):
+    """Like InfluxDB answering too late: the point IS written, but we get an error."""
+
+    def __init__(self, records):
+        super().__init__()
+        self.records = records
+        self.fail_next_write = True
+
+    def write(self, records):
+        super().write(records)
+        if self.fail_next_write:
+            self.fail_next_write = False
+            raise storage.StorageUnavailable("Database not available (timeout)")
+
+
+def test_503_but_saved_then_resend_gets_the_right_count(client, store):
+    client.post("/presses", json=make_press("2026-11-20T11:00:00Z"))  # count 1
+    timing_out = SavesButTimesOut(store.records)
+    storage._current_store = timing_out  # same records, no restart: count 1 stays in memory
+
+    first = client.post("/presses", json=make_press("2026-11-20T11:00:20Z"))
+    assert first.status_code == 503
+    assert stored(timing_out, "presses")[-1]["fields"]["progress_count"] == 2  # saved anyway
+
+    # The device sends the press again: duplicate, answered with the count from the database.
+    resend = client.post("/presses", json=make_press("2026-11-20T11:00:20Z"))
+    assert resend.json() == {"result": "accepted", "count": 2, "presses_per_plant": 3}
+    assert len(stored(timing_out, "presses")) == 2
+    assert client.get("/status").json()["count"] == 2

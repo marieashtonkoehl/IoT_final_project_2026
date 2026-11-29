@@ -46,6 +46,26 @@ def is_in_cooldown(
     return seconds_since_last < cooldown_seconds
 
 
+def is_resent_press(press_time: datetime, last_accepted_time: Optional[datetime]) -> bool:
+    """True if this press is the last accepted press, sent again by the device.
+
+    Why this happens: the device waits at most 5 s for an answer. If saving
+    is slow, the press is stored, but the device gives up and later sends
+    the SAME press again (same timestamp, see device/station.py).
+
+    Why "same timestamp" is enough: two real presses can't both be accepted
+    in the same second, because the cooldown is at least 1 s.
+
+    Compared to the whole second: InfluxDB stores times in whole seconds, so
+    "11:42:05.300Z" comes back as "11:42:05". Both times are aware UTC
+    datetimes (models.py and storage.py make sure), so time zones can't
+    make the comparison fail.
+    """
+    if last_accepted_time is None:  # no accepted press yet
+        return False
+    return press_time.replace(microsecond=0) == last_accepted_time.replace(microsecond=0)
+
+
 def is_daily_cap_reached(accepted_today: int, daily_cap: int) -> bool:
     """True if today's accepted presses already reached the cap."""
     return accepted_today >= daily_cap

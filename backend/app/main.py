@@ -213,6 +213,10 @@ def health() -> HealthOut:
         "Every press (accepted or not) is stored in InfluxDB, measurement `presses`.\n\n"
         "When `count` reaches `presses_per_plant`, the answer shows the full count "
         "(e.g. 10 of 10) and the count then starts again at 0.\n\n"
+        "A press with the same `timestamp` as the last accepted press is a "
+        "resend by the device (its first try timed out): it gets `accepted` and "
+        "the current count again (`presses_per_plant` if it earned the plant), "
+        "and nothing is stored or sent over MQTT.\n\n"
         "The rules use the `timestamp` in the message, not the server clock. "
         + TIMESTAMP_CHECK_TEXT
     ),
@@ -222,6 +226,32 @@ def post_press(press: PressIn) -> PressOut:
     check_station_id(press.station_id)
     check_not_in_future(press.timestamp)
     station_id = press.station_id
+    last_accepted_time = storage.get_last_accepted_time(station_id)
+
+    # 0. Duplicate: the device sent the last accepted press again, because
+    #    its first try timed out before our answer arrived (issue #81). The
+    #    press was already counted, so answer like the first time and do
+    #    nothing else: no second point, no +1, and no MQTT command (never a
+    #    second unlock for one plant).
+    #    Not covered (kept simple on purpose):
+    #    - a resent REJECTED press is still stored twice (it affects statistics only).
+    #    - if the resend arrives while the first request is still running
+    #      (InfluxDB very slow), the first press isn't stored yet, so the
+    #      resend is not recognised.
+    if rules.is_resent_press(press.timestamp, last_accepted_time):
+        log.info(
+            "Duplicate press %s ignored (device resent it)",
+            press.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        count = storage.get_progress_count(station_id, settings.presses_per_plant)
+        # Count 0 right after an accepted press means THIS press earned the
+        # plant (the count went back to 0 after the unlock). The first
+        # answer said e.g. "10 of 10", so say that again.
+        return PressOut(
+            result="accepted",
+            count=count or settings.presses_per_plant,
+            presses_per_plant=settings.presses_per_plant,
+        )
 
     # 1. Gather what the rules need.
     # TODO(InfluxDB): read the current settings from the newest `settings` point
@@ -229,7 +259,7 @@ def post_press(press: PressIn) -> PressOut:
     start_of_today = rules.start_of_local_day_utc(press.timestamp)
     result = rules.decide_press(
         press_time=press.timestamp,
-        last_accepted_time=storage.get_last_accepted_time(station_id),
+        last_accepted_time=last_accepted_time,
         accepted_today=storage.count_accepted_since(station_id, start_of_today),
         cooldown_seconds=settings.press_cooldown_seconds,
         daily_cap=settings.daily_press_cap,
@@ -243,7 +273,17 @@ def post_press(press: PressIn) -> PressOut:
     # 3. Save the press, accepted or rejected. FIRST save, THEN remember the
     #    new count: if the database is down, this raises (-> 503) and the
     #    count stays as it was.
-    storage.save_press(press, result, count)
+    try:
+        storage.save_press(press, result, count)
+    except storage.StorageUnavailable:
+        # A timeout does not prove that nothing was saved: InfluxDB may have
+        # written the point anyway. So forget the count in memory; the next
+        # request reads it from the database, and the device's resend is then
+        # answered with the right count (step 0).
+        # Known gap: if this press earned a plant, the unlock is not sent
+        # (the resend sends nothing). The manual unlock (#60) covers that.
+        storage.forget_progress_count(station_id)
+        raise  # -> 503, the device sends the press again
     storage.set_progress_count(station_id, count)
 
     # Commands are sent AFTER saving: the press is stored first. If the

@@ -58,6 +58,7 @@ Response:
 
 - The device does not decide if the press counts. The back end applies cooldown and daily cap.
 - `result` is one of `accepted`, `cooldown`, `daily_cap`.
+- A press with the same `timestamp` as the last accepted press is treated as a resend by the device, sent after its first try timed out (#81). It gets `accepted` and the current count again (`presses_per_plant` if that press earned the plant). Nothing is stored, the count does not change, and no MQTT command is sent. A resent rejected press is still stored twice, which only affects statistics. If saving the first try failed with 503 but InfluxDB had written the point anyway, and that press earned a plant, the unlock is not sent: use the manual unlock (#60).
 - `tvoc_ppb` and `eco2_ppm` are the latest SGP30 values (see below).
 
 ### Timed sensor reading: `POST /readings`

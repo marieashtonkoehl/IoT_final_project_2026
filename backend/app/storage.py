@@ -488,6 +488,18 @@ def set_progress_count(station_id: str, count: int) -> None:
         _progress[station_id] = count
 
 
+def forget_progress_count(station_id: str) -> None:
+    """Forget the progress count in memory, so the next request reads it again
+    from the database (see get_progress_count).
+
+    Used when saving a press failed: we can't know if the point was saved
+    or not (a timeout can happen AFTER InfluxDB wrote it), so the database
+    is the only safe answer.
+    """
+    with _progress_lock:
+        _progress.pop(station_id, None)
+
+
 def save_press(press: PressIn, result: str, progress_count: int) -> None:
     """Write one press (accepted or rejected) to `presses`."""
     _store().write([press_record(press, result, progress_count)])
