@@ -276,6 +276,8 @@ Both programs write their log to the console (→ systemd journal) and to a file
 
 `logs/` is in the repo root (change it with `LOG_DIR` in `.env`), and is ignored by git. Each file is **rotated**: at 1 MB it is renamed to `.log.1` (up to `.log.5`) and the oldest is deleted, so the logs never take more than ~6 MB each and the SD card can't fill up.
 
+With the 10 s test/demo intervals, `uvicorn.access` writes several lines every 10 s: `backend.log` reaches 1 MB in about half a day, so the 5 old files only cover ~3 days. With the real outdoor intervals they cover several weeks. So copy the logs off the Pi soon after the demo if you need them.
+
 ```bash
 tail -f ~/IoT_final_project_2026/logs/backend.log   # follow the file live (Ctrl+C to stop watching)
 tail -n 50 ~/IoT_final_project_2026/logs/device.log # last 50 lines
