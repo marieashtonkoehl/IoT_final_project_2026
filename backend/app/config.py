@@ -63,6 +63,10 @@ class Settings:
     # Folder for the log files (backend.log). See app/logging_setup.py.
     log_dir: Path
 
+    # MQTT broker (Mosquitto, runs in Docker on the Pi, port bound to 127.0.0.1)
+    broker_host: str = "localhost"
+    broker_port: int = 1883
+
 
 def _get_log_dir() -> Path:
     """LOG_DIR from .env. Empty = logs/ in the repo root; relative = from the repo root."""
@@ -85,6 +89,8 @@ def load_settings() -> Settings:
         api_host=_get_str("API_HOST", "0.0.0.0"),
         api_port=_get_int("API_PORT", 8000),
         log_dir=_get_log_dir(),
+        broker_host=_get_str("BROKER_HOST", "localhost"),
+        broker_port=_get_int("BROKER_PORT", 1883),
     )
 
 
