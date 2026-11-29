@@ -313,7 +313,9 @@ def post_reading(reading: ReadingIn) -> ReadingOut:
     description=(
         "Current `count` (accepted presses since the last unlock), "
         "`presses_per_plant`, and `last_press` (time of the newest accepted "
-        "press, or `null`). Correct after a restart too: read from InfluxDB.\n\n"
+        "press, or `null`). `presses_today`: accepted presses since local "
+        "midnight (Europe/Madrid), the same day as the daily cap. "
+        "Correct after a restart too: read from InfluxDB.\n\n"
         "Station status from the newest MQTT status message: `online` "
         "(`true` / `false`), `locker` (`locked` / `open`) and `status_time` "
         "(its timestamp). All three are `null` until a status has arrived. "
@@ -327,10 +329,14 @@ def get_status() -> StatusOut:
     # Same storage functions as POST /presses, so both always agree.
     station_id = settings.station_id
     station = mqtt.get_station_status()
+    # "Today" = since local midnight, like the daily cap in POST /presses.
+    # Here the server clock is used (there is no press message to take a time from).
+    start_of_today = rules.start_of_local_day_utc(now_utc())
     return StatusOut(
         count=storage.get_progress_count(station_id, settings.presses_per_plant),
         presses_per_plant=settings.presses_per_plant,
         last_press=storage.get_last_accepted_time(station_id),
+        presses_today=storage.count_accepted_since(station_id, start_of_today),
         online=station["online"],
         locker=station["locker"],
         status_time=station["timestamp"],

@@ -302,6 +302,7 @@ def test_status_with_no_presses(client):
         "count": 0,
         "presses_per_plant": 3,
         "last_press": None,
+        "presses_today": 0,
         # no MQTT status received yet (see test_mqtt.py)
         "online": None,
         "locker": None,
@@ -318,10 +319,49 @@ def test_status_after_presses(client):
         "count": 2,
         "presses_per_plant": 3,
         "last_press": "2026-11-20T11:00:20Z",  # newest ACCEPTED press
+        # 0: the server clock (TEST_NOW) is 1 Dec, these presses are from 20 Nov.
+        # presses_today has its own tests below.
+        "presses_today": 0,
         "online": None,
         "locker": None,
         "status_time": None,
     }
+
+
+# presses_today: "today" = midnight to midnight Europe/Madrid (UTC+1 in November),
+# the same day as the daily cap. In these tests the server clock is moved to
+# 20 Nov 12:00Z, so "today" starts at 2026-11-19T23:00:00Z.
+
+
+def test_presses_today_counts_accepted_presses(client, clock):
+    clock["now"] = utc("2026-11-20T12:00:00Z")
+    client.post("/presses", json=make_press("2026-11-20T11:00:00Z"))  # accepted
+    client.post("/presses", json=make_press("2026-11-20T11:00:20Z"))  # accepted
+
+    assert client.get("/status").json()["presses_today"] == 2
+
+
+def test_presses_today_does_not_count_rejected_presses(client, clock):
+    clock["now"] = utc("2026-11-20T12:00:00Z")
+    client.post("/presses", json=make_press("2026-11-20T11:00:00Z"))  # accepted
+    response = client.post("/presses", json=make_press("2026-11-20T11:00:05Z"))
+    assert response.json()["result"] == "cooldown"  # stored, but rejected
+
+    assert client.get("/status").json()["presses_today"] == 1
+
+
+def test_presses_today_does_not_count_yesterday_local_time(client, clock):
+    clock["now"] = utc("2026-11-20T12:00:00Z")
+    results = [
+        # 22:50Z on 19 Nov = 23:50 on 19 Nov in Madrid: yesterday -> not counted
+        client.post("/presses", json=make_press("2026-11-19T22:50:00Z")).json()["result"],
+        # 23:30Z on 19 Nov = 00:30 on 20 Nov in Madrid: today -> counted
+        client.post("/presses", json=make_press("2026-11-19T23:30:00Z")).json()["result"],
+        client.post("/presses", json=make_press("2026-11-20T11:00:00Z")).json()["result"],
+    ]
+    assert results == ["accepted", "accepted", "accepted"]  # all three accepted ...
+
+    assert client.get("/status").json()["presses_today"] == 2  # ... but only two today
 
 
 def test_status_after_restart(client, store):

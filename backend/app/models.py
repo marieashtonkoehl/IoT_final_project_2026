@@ -205,6 +205,7 @@ class StatusOut(BaseModel):
                     "count": 7,
                     "presses_per_plant": 10,
                     "last_press": "2026-11-20T11:42:05Z",
+                    "presses_today": 3,
                     "online": True,
                     "locker": "locked",
                     "status_time": "2026-11-20T11:58:13Z",
@@ -217,6 +218,10 @@ class StatusOut(BaseModel):
     presses_per_plant: int = Field(description="Accepted presses needed for one plant.")
     last_press: Optional[datetime] = Field(
         description="Time of the newest accepted press (UTC), or null if there is none yet."
+    )
+    presses_today: int = Field(
+        description="Accepted presses since local midnight (Europe/Madrid). "
+        "The same day as the daily cap."
     )
     online: Optional[bool] = Field(
         description="Device script online (from MQTT status), or null if no status "
