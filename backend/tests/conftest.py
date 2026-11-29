@@ -28,7 +28,7 @@ import paho.mqtt.client as paho  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import main, mqtt, storage  # noqa: E402
+from app import logging_setup, main, mqtt, storage  # noqa: E402
 from app.main import app  # noqa: E402
 
 # The "server time" in the tests. Later than every timestamp the tests use
@@ -64,6 +64,13 @@ def clock(monkeypatch):
     monkeypatch.setattr(main, "now_utc", lambda: fake["now"])
     monkeypatch.setattr(mqtt, "now_utc", lambda: fake["now"])  # MQTT checks the same clock
     return fake
+
+
+@pytest.fixture(autouse=True)
+def no_log_files(monkeypatch):
+    """Tests never write logs/backend.log (a test using `with TestClient(app)`
+    would run the lifespan, and with it setup_logging)."""
+    monkeypatch.setattr(logging_setup, "setup_logging", lambda: None)
 
 
 class FakeBroker:
