@@ -62,7 +62,8 @@ Bar full!
 - publishes the station status on MQTT `pollinator/<station_id>/status` (retained), last will = `online: false`
 - shows the progress toward the next plant on the LED bar (D18): listens on MQTT `pollinator/<station_id>/cmd/led`. The full bar blinks for 3 s when a plant is earned, and the whole bar blinks twice when a press is rejected (cooldown / daily cap)
 - ignores the PIR for the first 60 s after start (warm-up), so `motion_count_10min` is `null` during that time
-- does not decide anything itself: cooldown, daily cap and plants are decided by the back end
+- night mode (#57): when the light stays below `NIGHT_LIGHT_PCT` (default 10 %, checked every 10 s, 3 checks in a row), the LED bar and the button LED stay off and presses are ignored (not sent to the back end, agreed in the team). Timed readings go on. Back to day above `NIGHT_LIGHT_PCT` + 5 %. `NIGHT_LIGHT_PCT=0` turns it off
+- apart from the night mode, it does not decide anything itself: cooldown, daily cap and plants are decided by the back end
 
 The latch (#41) is not included yet.
 
