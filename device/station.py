@@ -363,12 +363,14 @@ class ApiSender:
         if path == "/presses":
             try:
                 answer = response.json()
-                log.info("Press %s -> %s, count %s/%s", body["timestamp"], answer["result"],
+                result = answer["result"]
+                log.info("Press %s -> %s, count %s/%s", body["timestamp"], result,
                          answer["count"], answer["presses_per_plant"])
-                if answer["result"] != "accepted":
-                    self._rejected(body["timestamp"])
             except (ValueError, KeyError) as err:
                 log.warning("Press %s sent, but the answer looked wrong (%s)", body["timestamp"], err)
+                return True
+            if result != "accepted":
+                self._rejected(body["timestamp"])
         else:
             fields = [k for k in body if k not in ("station_id", "timestamp")]
             log.info("Reading sent: %s", ", ".join(fields))
@@ -401,6 +403,8 @@ class LedBarController:
 
     def set_level(self, level, maximum):
         """New level from the back end (cmd/led)."""
+        if self.bar is None:      # no bar = no worker thread reading the queue
+            return
         self.events.put(("level", level, maximum))
 
     def blink_rejected(self):
@@ -409,7 +413,7 @@ class LedBarController:
         If a blink is already waiting, don't queue another one: a visitor
         pressing 10 times in a row should get a short blink, not 6 s of blinking.
         """
-        if self._blink_waiting.is_set():
+        if self.bar is None or self._blink_waiting.is_set():
             return
         self._blink_waiting.set()
         self.events.put(("reject",))
@@ -525,7 +529,7 @@ class StatusPublisher:
         except (ValueError, KeyError, TypeError) as err:
             log.warning("Ignored bad cmd/led message (%s): %r", err, payload[:200])
             return
-        if level < 0 or maximum <= 0:
+        if level < 0 or maximum <= 0 or level > maximum:
             log.warning("Ignored cmd/led with level %d of %d", level, maximum)
             return
         if command_id in self._seen_ids:
