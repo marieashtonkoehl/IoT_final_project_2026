@@ -392,7 +392,8 @@ class ApiSender:
             try:
                 answer = response.json()
                 result = answer["result"]
-                log.info("Press %s -> %s, count %s/%s", body["timestamp"], result,
+                log.info("Press %s (%s) -> %s, count %s/%s", body["timestamp"],
+                         body.get("press_id"), result,
                          answer["count"], answer["presses_per_plant"])
             except (ValueError, KeyError) as err:
                 log.warning("Press %s sent, but the answer looked wrong (%s)", body["timestamp"], err)
