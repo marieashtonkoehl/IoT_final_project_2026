@@ -57,7 +57,7 @@ Bar full!
 
 `station.py` is the real device script (sensor drivers in `sensors.py`). It runs all the time and:
 
-- sends every button press to `POST /presses` with all current sensor values (timestamp = moment of the press)
+- sends every button press to `POST /presses` with all current sensor values (timestamp = moment of the press) and a `press_id` (UUID, kept when the press is sent again after a timeout, so the back end doesn't count it twice, #98)
 - sends timed readings to `POST /readings`; interval per sensor from `READ_INTERVAL_*_SECONDS` in `.env` (defaults are used while empty)
 - publishes the station status on MQTT `pollinator/<station_id>/status` (retained), last will = `online: false`
 - shows the progress toward the next plant on the LED bar (D18): listens on MQTT `pollinator/<station_id>/cmd/led`. The full bar blinks for 3 s when a plant is earned, and the whole bar blinks twice when a press is rejected (cooldown / daily cap)
