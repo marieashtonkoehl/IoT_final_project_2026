@@ -11,6 +11,7 @@ from dataclasses import replace
 import pytest
 
 from app import main, storage
+from app.models import PiHealthIn
 from conftest import make_press, stored, utc
 
 
@@ -291,7 +292,6 @@ def test_rules_use_message_time_not_arrival_time(client, monkeypatch):
     assert second.json()["count"] == 2
 
 
-
 # GET /status
 
 
@@ -378,6 +378,55 @@ def test_status_is_zero_after_a_plant_also_after_restart(client, store):
 
     restart_back_end(store)
     assert client.get("/status").json()["count"] == 0
+
+
+
+
+# GET /pi-status (#38)
+
+
+def store_pi_health(timestamp: str, cpu_temp_c: float, station_id: str = "deusto-ria-01") -> None:
+    """Store one Pi health message, as the MQTT handler does."""
+    storage.save_pi_health(
+        PiHealthIn(
+            station_id=station_id,
+            timestamp=timestamp,
+            cpu_temp_c=cpu_temp_c,
+            cpu_load_1m=0.41,
+            disk_used_pct=23.7,
+        )
+    )
+
+
+def test_pi_status_with_no_data(client):
+    response = client.get("/pi-status")
+    assert response.status_code == 200
+    assert response.json() == {
+        "timestamp": None,
+        "cpu_temp_c": None,
+        "cpu_load_1m": None,
+        "disk_used_pct": None,
+    }
+
+
+def test_pi_status_shows_the_newest_message(client):
+    store_pi_health("2026-11-20T12:05:00Z", 53.0)
+    store_pi_health("2026-11-20T12:00:00Z", 52.3)  # older, arrives later: not shown
+    assert client.get("/pi-status").json() == {
+        "timestamp": "2026-11-20T12:05:00Z",
+        "cpu_temp_c": 53.0,
+        "cpu_load_1m": 0.41,
+        "disk_used_pct": 23.7,
+    }
+
+
+def test_pi_status_ignores_other_stations(client):
+    store_pi_health("2026-11-20T12:00:00Z", 60.0, station_id="other-01")
+    assert client.get("/pi-status").json()["cpu_temp_c"] is None
+
+
+def test_pi_status_answers_503_when_database_is_down(client, database_down):
+    assert client.get("/pi-status").status_code == 503
 
 
 

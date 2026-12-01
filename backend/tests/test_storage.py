@@ -11,7 +11,7 @@ import pytest
 from influxdb_client import Point, WritePrecision
 
 from app import storage
-from app.models import PressIn, ReadingIn
+from app.models import PiHealthIn, PressIn, ReadingIn
 from conftest import make_press, utc
 
 
@@ -234,6 +234,29 @@ def test_count_query_starts_at_the_given_time():
 def test_strange_station_id_stays_inside_the_string():
     query = storage.last_accepted_query("pollinator", 'x" or r._measurement != "')
     assert 'r.station_id == "x\\" or r._measurement != \\""' in query
+
+
+def test_pi_status_query():
+    query = storage.latest_pi_status_query("pollinator", "deusto-ria-01")
+    assert "params." not in query  # would fail on InfluxDB OSS
+    assert 'from(bucket: "pollinator")' in query
+    assert 'r._measurement == "pi_status"' in query
+    assert 'r.station_id == "deusto-ria-01"' in query
+    assert "|> last()" in query
+    lines = [line.strip() for line in query.strip().splitlines()]
+    assert lines[-1] == '|> keep(columns: ["_time", "_field", "_value"])'
+
+
+def test_latest_pi_status_in_memory(store):
+    assert storage.get_latest_pi_status("deusto-ria-01") is None
+    for minute, temp in [(0, 52.3), (10, 54.0), (5, 53.1)]:
+        storage.save_pi_health(PiHealthIn(
+            station_id="deusto-ria-01", timestamp=f"2026-11-20T12:{minute:02d}:00Z",
+            cpu_temp_c=temp, cpu_load_1m=0.5, disk_used_pct=24,
+        ))
+    latest = storage.get_latest_pi_status("deusto-ria-01")
+    assert latest == {"time": utc("2026-11-20T12:10:00Z"), "cpu_temp_c": 54.0,
+                      "cpu_load_1m": 0.5, "disk_used_pct": 24.0}
 
 
 def test_last_press_id_query_text():

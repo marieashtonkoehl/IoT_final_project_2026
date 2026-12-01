@@ -17,6 +17,7 @@ from influxdb_client import InfluxDBClient
 
 from app import storage
 from app.config import settings
+from app.models import PiHealthIn
 from app.storage import flux_string, flux_time
 from conftest import make_press, utc
 
@@ -147,3 +148,20 @@ def test_reading_with_real_influxdb(client, influx_store):
         ("footfall", "interval_s"): 600,
     }
     assert isinstance(values[("environment", "humidity_pct")], float)
+
+
+
+def test_pi_status_with_real_influxdb(client, influx_store):
+    assert client.get("/pi-status").json()["cpu_temp_c"] is None  # empty bucket
+    for timestamp, temp in [("2026-11-20T12:00:00Z", 52.3), ("2026-11-20T12:05:00Z", 53.0)]:
+        storage.save_pi_health(PiHealthIn(
+            station_id="deusto-ria-01", timestamp=timestamp,
+            cpu_temp_c=temp, cpu_load_1m=0.41, disk_used_pct=24,
+        ))
+
+    assert client.get("/pi-status").json() == {
+        "timestamp": "2026-11-20T12:05:00Z",
+        "cpu_temp_c": 53.0,
+        "cpu_load_1m": 0.41,
+        "disk_used_pct": 24.0,
+    }

@@ -246,6 +246,33 @@ class StatusOut(BaseModel):
         "UTC, or null if no status yet."
     )
 
+class PiStatusOut(BaseModel):
+    """Answer to `GET /pi-status`: the newest Pi health message (Pi status script, #38).
+
+    All fields are null until the first message is stored.
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "timestamp": "2026-11-20T12:00:00Z",
+                    "cpu_temp_c": 52.3,
+                    "cpu_load_1m": 0.41,
+                    "disk_used_pct": 23.7,
+                }
+            ]
+        }
+    )
+
+    timestamp: Optional[datetime] = Field(
+        description="When the Pi measured the values (UTC), or null if none stored yet."
+    )
+    cpu_temp_c: Optional[float] = Field(description="CPU temperature, °C.")
+    cpu_load_1m: Optional[float] = Field(
+        description="Load average over 1 minute (running processes; the Pi 5 has 4 cores)."
+    )
+    disk_used_pct: Optional[float] = Field(description="SD card in use, %.")
 
 class HealthOut(BaseModel):
     """Answer to `GET /health`."""
