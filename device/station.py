@@ -105,11 +105,17 @@ NIGHT_CHECK_EVERY = 10   # seconds between two light checks for the night mode
 NIGHT_CONFIRM = 3        # checks in a row needed to switch (a shadow doesn't switch it)
 NIGHT_HYSTERESIS = 5     # % above NIGHT_LIGHT_PCT needed to switch back to day
 
+# Checked here, after NIGHT_HYSTERESIS is known: above 95 the station could
+# never switch back to day, below 0 makes no sense.
+if not 0 <= NIGHT_LIGHT_PCT <= 100 - NIGHT_HYSTERESIS:
+    sys.exit(f"NIGHT_LIGHT_PCT={NIGHT_LIGHT_PCT} in .env is not valid: "
+             f"use 0 (night mode off) to {100 - NIGHT_HYSTERESIS}.")
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)-7s %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+
 # Also write the log to <LOG_DIR>/device.log (#37).
 LOG_DIR = REPO_ROOT / (os.getenv("LOG_DIR", "").strip() or "logs")
 LOG_DIR.mkdir(parents=True, exist_ok=True)
