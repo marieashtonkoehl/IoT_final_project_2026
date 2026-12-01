@@ -41,6 +41,14 @@ def test_dashboard_counts_only_accepted_presses(client, store):
     assert [d["count"] for d in days] == [1]
 
 
+def test_dashboard_chart_times_are_local(client):
+    # 11:00 UTC is 12:00 in Madrid in December (UTC+1).
+    client.post("/readings", json={"station_id": "deusto-ria-01", "timestamp": "2026-12-01T11:00:00Z",
+                                   "temperature_c": 18.0})
+    conditions = client.get("/api/dashboard").json()["conditions"]
+    assert conditions["temperature_c"] == [{"time": "2026-12-01 12:00", "value": 18.0}]
+
+
 def test_dashboard_rejects_unknown_range(client):
     assert client.get("/api/dashboard?range=1y").status_code == 400
 
@@ -65,3 +73,6 @@ def test_presses_per_day_query_counts_accepted_local_days():
     assert 'r.result == "accepted"' in query
     assert 'timezone.location(name: "Europe/Madrid")' in query
     assert 'timeSrc: "_start"' in query
+    # Our `result` tag must not reach the answer (see KEEP_USED_COLUMNS).
+    lines = [line.strip() for line in query.strip().splitlines()]
+    assert lines[-1] == '|> keep(columns: ["_time", "_value"])'  # the LAST step

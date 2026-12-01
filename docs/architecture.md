@@ -103,6 +103,7 @@ Used by the web page (login required, except `/health`):
 | POST | `/login`, `/logout` | Shared login / logout (issue #60) |
 | GET | `/status` | Progress (`count` / `presses_per_plant`), last press, station status, locker state |
 | GET | `/conditions` | Latest value of every sensor + good / fair / poor level (issue #32) |
+| GET | `/api/dashboard?range=24h\|7d\|30d` | Newest value of every sensor + its timestamp, accepted presses per local day (Europe/Madrid), condition series averaged per window: 10 min (24 h) / 1 h (7 d) / 6 h (30 d), times in local time (issue #33) |
 | GET | `/presses/summary?group=day\|hour&from=&to=` | Presses per day or per hour of day, by result |
 | GET | `/history/{field}?from=&to=&every=` | Time series for one sensor field (e.g. `temperature_c`), averaged per `every` (e.g. `15m`) |
 | GET | `/footfall?from=&to=` | Passer-by counts per interval |
@@ -113,8 +114,9 @@ Used by the web page (login required, except `/health`):
 | POST | `/locker/unlock` | Manual unlock |
 
 - FastAPI also serves the web page (`frontend/`) and the OpenAPI docs (`/docs`), on the same server as the API.
+- For now, `/api/dashboard` covers what `/presses/summary` and `/history/{field}` were planned for (presses per day, sensor history). Those two are not built yet.
 - `from` / `to` are ISO 8601 UTC timestamps. Charts show the last 24 h by default; a picker switches to 7 d or 30 d.
-- Live gauges and status: the web page polls `/status` and `/conditions` every 10 s. The interval is one constant, `REFRESH_SECONDS`, at the top of the web page script, so it is easy to change.
+- Live gauges and status: the web pages poll `/status` and `/conditions` every 10 s (`REFRESH_SECONDS` in `index.html`, `GAUGE_REFRESH_MS` in `dashboard.html`, at the top of the page script). `dashboard.html` loads `/api/dashboard` (the charts) only on opening and when the range changes.
 
 ## Data flow: one button press
 

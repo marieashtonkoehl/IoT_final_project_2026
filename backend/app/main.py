@@ -354,6 +354,7 @@ def get_conditions() -> dict:
         "air_quality": air_quality_level(r.get("tvoc_ppb"), r.get("eco2_ppm")),
     }
 
+
 @app.get(
     "/api/dashboard",
     tags=["web page"],
@@ -383,6 +384,7 @@ def get_dashboard(range: str = "24h") -> dict:
         "presses_per_day": presses_per_day,
         "conditions": conditions,
     }
+
 
 
 # Web page

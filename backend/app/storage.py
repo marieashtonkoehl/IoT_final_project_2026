@@ -33,6 +33,12 @@ from app.config import settings
 from app.models import PiHealthIn, PressIn, ReadingIn
 from app.rules import LOCAL_TZ  # the "day" of the daily cap: Europe/Madrid
 
+
+def now_utc() -> datetime:
+    """Server clock. A function so the tests can replace it (conftest `clock`)."""
+    return datetime.now(timezone.utc)
+
+
 class StorageUnavailable(Exception):
     """The database could not be reached, or refused the request.
 
@@ -235,7 +241,7 @@ class MemoryStore:
     def environment_series(self, station_id: str, range_str: str = "24h") -> Dict[str, List[dict]]:
         norm = normalize_range(range_str)
         hours = {"24h": 24, "7d": 24 * 7, "30d": 24 * 30}[norm]
-        cutoff = datetime.now(timezone.utc).timestamp() - hours * 3600
+        cutoff = now_utc().timestamp() - hours * 3600
         series: Dict[str, List[dict]] = {field: [] for field in ENVIRONMENT_FIELDS}
 
         rows = sorted(
@@ -248,7 +254,7 @@ class MemoryStore:
             key=lambda r: r["time"],
         )
         for row in rows:
-            t_str = row["time"].astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+            t_str = row["time"].astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
             for field in ENVIRONMENT_FIELDS:
                 if field in row.get("fields", {}):
                     series[field].append({"time": t_str, "value": row["fields"][field]})
@@ -257,7 +263,7 @@ class MemoryStore:
     def presses_per_day(self, station_id: str, range_str: str = "24h") -> List[dict]:
         norm = normalize_range(range_str)
         days = {"24h": 1, "7d": 7, "30d": 30}[norm]
-        cutoff = datetime.now(timezone.utc).timestamp() - days * 86400
+        cutoff = now_utc().timestamp() - days * 86400
         totals: Dict[str, int] = {}
 
         rows = [
@@ -273,6 +279,7 @@ class MemoryStore:
             totals[day_key] = totals.get(day_key, 0) + val
 
         return [{"date": d, "count": totals[d]} for d in sorted(totals.keys())]
+
 
 
 # Building Flux queries (plain text, no database needed, easy to test)
@@ -384,6 +391,7 @@ def newest_progress_query(bucket: str, station_id: str) -> str:
     """
     return _newest_row_query(bucket, _presses_filter(station_id, "progress_count"))
 
+
 RANGE_DURATIONS = {
     "24h": "24h",
     "7d": "7d",
@@ -396,6 +404,7 @@ SERIES_WINDOWS = {
     "7d": "1h",
     "30d": "6h",
 }
+
 
 def normalize_range(range_str: Optional[str]) -> str:
     """Return a supported range ('24h', '7d', '30d'), defaulting to '24h'."""
@@ -451,7 +460,10 @@ from(bucket: {flux_string(bucket)})
   |> filter(fn: (r) => r._measurement == {flux_string("presses")} and r.station_id == {flux_string(station_id)} and r.result == {flux_string("accepted")} and r._field == {flux_string("count")})
   |> aggregateWindow(every: 1d, fn: sum, createEmpty: false, timeSrc: "_start")
   |> sort(columns: ["_time"])
+  {KEEP_USED_COLUMNS}
 """
+
+
 
 # Store 2: InfluxDB (main one)
 
@@ -523,7 +535,7 @@ class InfluxStore:
     def newest_progress_count(self, station_id: str) -> Optional[int]:
         rows = self.query(newest_progress_query(self.bucket, station_id))
         return int(rows[-1].get_value()) if rows else None
-    
+
     def latest_environment(self, station_id: str) -> Dict[str, object]:
         rows = self.query(latest_environment_query(self.bucket, station_id))
         result: Dict[str, object] = {}
@@ -543,7 +555,8 @@ class InfluxStore:
             val = row.get_value()
             t = row.get_time()
             if field in series and val is not None and t is not None:
-                t_str = t.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+                # Local time: the page shows this text as-is, like "Last reading".
+                t_str = t.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
                 series[field].append({"time": t_str, "value": val})
         return series
 
