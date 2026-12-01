@@ -61,7 +61,7 @@ Bar full!
 - sends timed readings to `POST /readings`; interval per sensor from `READ_INTERVAL_*_SECONDS` in `.env` (defaults are used while empty)
 - publishes the station status on MQTT `pollinator/<station_id>/status` (retained), last will = `online: false`
 - shows the progress toward the next plant on the LED bar (D18): listens on MQTT `pollinator/<station_id>/cmd/led`. The full bar blinks for 3 s when a plant is earned, and the whole bar blinks twice when a press is rejected (cooldown / daily cap)
-- ignores the PIR for the first 60 s after start (warm-up), so `motion_count_10min` is `null` during that time
+- counts passers-by with the ultrasonic distance sensor (D22, #88): someone closer than `ULTRASONIC_DETECT_CM` (default 100 cm) is counted. The count goes with every press (`motion_count_10min`, last 10 min) and with the timed reading (`motion_count`, interval `READ_INTERVAL_PASSERBY_COUNT_SECONDS`). At start it logs the free distance in front of the sensor: the threshold must be clearly smaller
 - night mode (#57): when the light stays below `NIGHT_LIGHT_PCT` (default 10 %, checked every 10 s, 3 checks in a row), the LED bar and the button LED stay off and presses are ignored (not sent to the back end, agreed in the team). Timed readings go on. Back to day above `NIGHT_LIGHT_PCT` + 5 %. `NIGHT_LIGHT_PCT=0` turns it off
 - apart from the night mode, it does not decide anything itself: cooldown, daily cap and plants are decided by the back end
 
@@ -88,13 +88,13 @@ Expected log:
 ```text
 INFO      OK    BME280 (0x76/0x77)
 INFO      OK    SGP30 (0x58), warm-up 15 s
-INFO    PIR warm-up: motion is counted from 60 s after start.
+INFO Ultrasonic: free distance about 240 cm, counting passers-by closer than 100 cm.
 INFO    Running. Ctrl+C to stop.
 INFO    MQTT connected to localhost:1883
 INFO    Reading sent: temperature_c, humidity_pct, pressure_hpa, light_pct, soil_moisture_pct
 INFO    Button pressed at 2026-11-24T14:09:13Z
 INFO    Press 2026-11-24T14:09:13Z -> accepted, count 1/10
-INFO    PIR warm-up done: counting motion now.
+INFO    Passer-by counted at 62 cm
 ```
 
 ### Run it as a service (starts after reboot)

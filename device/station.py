@@ -11,8 +11,10 @@ deploy/pollinator-device.service). It:
   that are due at that moment.
 - reads the SGP30 every 1 s in the background and ignores the first ~15 s
   (warm-up).
-- ignores the PIR for the first 60 s after start (warm-up: a freshly powered
-  PIR can trigger falsely while it settles).
+- counts passers-by with the ultrasonic distance sensor (#88): it measures
+  every 60 ms in the background and counts someone closer than
+  ULTRASONIC_DETECT_CM. The count goes with every press (last 10 min) and
+  with the timed reading (since the last one).
 - publishes the station status on MQTT pollinator/<station_id>/status
   (retained), with a last will that says online = false.
 - night mode (#57): when the light sensor stays below NIGHT_LIGHT_PCT, the
@@ -39,6 +41,7 @@ import time
 import uuid
 from collections import deque
 from datetime import datetime, timezone
+from statistics import median
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -75,22 +78,30 @@ INTERVALS = {
     "pressure": env_int("READ_INTERVAL_PRESSURE_SECONDS", 600),
     "soil_moisture": env_int("READ_INTERVAL_SOIL_MOISTURE_SECONDS", 900),
     "sgp30": env_int("READ_INTERVAL_SGP30_SECONDS", 60),
-    "pir_count": env_int("READ_INTERVAL_PIR_COUNT_SECONDS", 600),
+    # Passer-by count (#88). The old name READ_INTERVAL_PIR_COUNT_SECONDS still works.
+    "passerby_count": env_int("READ_INTERVAL_PASSERBY_COUNT_SECONDS",
+                              env_int("READ_INTERVAL_PIR_COUNT_SECONDS", 600)),
 }
+
+# Ultrasonic sensor (#88): someone closer than this (cm) is counted as a
+# passer-by. Must be clearly smaller than the free distance in front of the
+# station (e.g. wall at 250 cm -> 150). Empty = 100.
+ULTRASONIC_DETECT_CM = env_int("ULTRASONIC_DETECT_CM", 100)
 
 # Night mode (#57): below this light value (light_pct, %) it is night. LEDs off,
 # presses ignored. Empty = 10 (same "dark" limit as backend/app/conditions.py).
 # 0 = night mode off (e.g. for a demo in a dark room).
 NIGHT_LIGHT_PCT = int(os.getenv("NIGHT_LIGHT_PCT", "").strip() or 10)
 
-# Sensors sent with every button press (PIR is added separately)
+# Sensors sent with every button press (the passer-by count is added separately)
 PRESS_GROUPS = {"temp_humidity", "light", "pressure", "soil_moisture", "sgp30"}
 
 # Fixed values (not in .env)
 SGP30_READ_EVERY = 1.0   # seconds; the SGP30 needs this for its baseline
 SGP30_WARMUP = 15        # seconds after start whose values are ignored
-PIR_WARMUP = 60          # seconds after start in which PIR triggers are ignored
 MOTION_WINDOW = 600      # seconds for motion_count_10min
+US_MEASURE_EVERY = 0.06  # seconds; the ultrasonic sensor needs ~60 ms between measurements
+US_SETUP_READINGS = 50   # measurements (~3 s) for the "free distance" log line at start
 HTTP_TIMEOUT = 5         # seconds to wait for the back end
 RETRY_DELAY = 5          # seconds between tries while the back end is down
 BUFFER_MAX = 1000        # messages kept while the back end is down
@@ -112,6 +123,10 @@ NIGHT_HYSTERESIS = 5     # % above NIGHT_LIGHT_PCT needed to switch back to day
 if not 0 <= NIGHT_LIGHT_PCT <= 100 - NIGHT_HYSTERESIS:
     sys.exit(f"NIGHT_LIGHT_PCT={NIGHT_LIGHT_PCT} in .env is not valid: "
              f"use 0 (night mode off) to {100 - NIGHT_HYSTERESIS}.")
+# The sensor measures 3-350 cm (#75).
+if not 3 <= ULTRASONIC_DETECT_CM <= 350:
+    sys.exit(f"ULTRASONIC_DETECT_CM={ULTRASONIC_DETECT_CM} in .env is not valid: "
+             "use 3 to 350 (cm).")
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)-7s %(message)s",
@@ -168,7 +183,8 @@ class Hardware:
         self.btn = self._try_open("button (D5)", lambda: GPIO(sensors.BTN_PIN, GPIO.IN))
         self.btn_led = self._try_open("button LED (D5)",
                                       lambda: GPIO(sensors.BTN_LED_PIN, GPIO.OUT))
-        self.pir = self._try_open("PIR (D16)", lambda: GPIO(sensors.PIR_PIN, GPIO.IN))
+        self.gpio_class = GPIO
+        self.us = self._try_open("ultrasonic (D22)", lambda: GPIO(sensors.US_PIN))
         self.adc = self._try_open("HAT ADC (0x08)", lambda: ADC(address=sensors.ADC_ADDR))
         self.bme = None
         if self.bus:
@@ -252,7 +268,86 @@ class Sgp30Reader:
             next_read += SGP30_READ_EVERY
             time.sleep(max(0.0, next_read - time.monotonic()))
 
+# Ultrasonic passer-by counter (background thread, #88)
 
+class UltrasonicCounter:
+    """Measures the distance every 60 ms and counts passers-by (#88).
+
+    Own thread: one measurement waits up to ~27 ms for the echo, which would
+    slow down the button in the main loop. The main loop only asks for the
+    numbers: total() for the timed reading, count_last() for a press.
+    """
+
+    def __init__(self, sig, gpio_class, detect_cm):
+        self.sig = sig
+        self.gpio_class = gpio_class
+        self.detect_cm = detect_cm
+        self.counter = sensors.PasserByCounter(detect_cm)
+        self._lock = threading.Lock()
+        self._total = 0          # passers-by since start
+        self._times = deque()    # times (monotonic) of the passers-by in the last MOTION_WINDOW s
+        self._stop = threading.Event()
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def stop(self):
+        self._stop.set()
+
+    def total(self):
+        with self._lock:
+            return self._total
+
+    def count_last(self, seconds, now):
+        """Passers-by in the last `seconds` before `now` (time.monotonic())."""
+        with self._lock:
+            return sum(1 for t in self._times if now - t <= seconds)
+
+    def _run(self):
+        setup_cm = []            # first measurements, for the "free distance" log line
+        setup_done = False
+        next_measure = time.monotonic()
+        while not self._stop.is_set():
+            try:
+                cm = sensors.measure_cm(self.sig, self.gpio_class)
+                sensor_ok("ultrasonic")
+            except Exception as err:
+                sensor_failed("ultrasonic", err)
+                cm = None
+            now = time.monotonic()
+            if self.counter.update(cm):
+                with self._lock:
+                    self._total += 1
+                    self._times.append(now)
+                log.info("Passer-by counted at %d cm", cm)
+            with self._lock:
+                while self._times and now - self._times[0] > MOTION_WINDOW:
+                    self._times.popleft()
+
+            if not setup_done:
+                setup_cm.append(cm)
+                if len(setup_cm) >= US_SETUP_READINGS:
+                    setup_done = True
+                    self._log_setup(setup_cm)
+
+            next_measure += US_MEASURE_EVERY
+            if next_measure < time.monotonic():     # fell behind: don't catch up
+                next_measure = time.monotonic()
+            time.sleep(max(0.0, next_measure - time.monotonic()))
+
+    def _log_setup(self, readings):
+        """Help for setting up the station: what does the sensor see at start?"""
+        echoes = [cm for cm in readings if cm is not None]
+        if not echoes:
+            log.warning("Ultrasonic: no echo in the first %d measurements. Unplugged, "
+                        "or nothing within 350 cm in front of the sensor?", len(readings))
+            return
+        free = median(echoes)
+        log.info("Ultrasonic: free distance about %d cm, counting passers-by closer than %d cm.",
+                 free, self.detect_cm)
+        if free <= self.detect_cm:
+            log.warning("Ultrasonic: the free distance is not larger than ULTRASONIC_DETECT_CM. "
+                        "If nobody stood in front of the sensor, lower ULTRASONIC_DETECT_CM in .env.")
 # Reading sensor values
 
 def read_values(hw, sgp, groups):
@@ -657,30 +752,30 @@ def main():
     sgp.start()
     if not sgp.available:
         INTERVALS.pop("sgp30")          # SGP30 missing: no timed SGP30 readings
+    us = None
+    if hw.us:
+        us = UltrasonicCounter(hw.us, hw.gpio_class, ULTRASONIC_DETECT_CM)
+        us.start()
+    else:
+        INTERVALS.pop("passerby_count")  # no sensor: no counts (null with presses)
     # TODO(#41): move the latch to "locked" here (docs/architecture.md: device script start)
 
     # systemd stops the service with SIGTERM: exit cleanly (finally block below)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
     now = time.monotonic()
-    # PIR warm-up: triggers before this moment are ignored
-    pir_ready_at = now + PIR_WARMUP
-    pir_ready = False
-    if hw.pir:
-        log.info("PIR warm-up: motion is counted from %d s after start.", PIR_WARMUP)
-
-    # First timed reading right away, except SGP30 (warm-up) and PIR (warm-up + a full interval)
+    # First timed reading right away, except SGP30 (warm-up) and the passer-by
+    # count (only after a full interval of counting)
     next_due = {group: now for group in INTERVALS}
     if "sgp30" in next_due:
         next_due["sgp30"] = now + max(SGP30_WARMUP, INTERVALS["sgp30"])
-    next_due["pir_count"] = pir_ready_at + INTERVALS["pir_count"]
+    if "passerby_count" in next_due:
+        next_due["passerby_count"] = now + INTERVALS["passerby_count"]
 
-    motion_times = deque()          # PIR triggers of the last 10 min (for presses)
-    motion_since_sent = 0           # PIR triggers since the last timed reading
-    last_pir_sent = pir_ready_at
+    total_at_last_sent = 0          # passers-by since start, at the last timed reading
+    last_count_sent = now
     last_btn = hw.btn.read() if hw.btn else 1 - sensors.PRESSED
     last_btn_change = 0.0           # time of the last accepted button change (debounce)
-    last_pir = 0
 
     night = NightMode(NIGHT_LIGHT_PCT)
     next_night_check = now
@@ -714,9 +809,9 @@ def main():
                         body = {"station_id": STATION_ID, "timestamp": timestamp,
                                 "press_id": str(uuid.uuid4())}
                         body.update(read_values(hw, sgp, PRESS_GROUPS))
-                        # null during the PIR warm-up: no reliable count yet
+                        # passers-by in the last 10 min (null without the sensor)
                         body["motion_count_10min"] = (
-                            len(motion_times) if (hw.pir and pir_ready) else None)
+                            us.count_last(MOTION_WINDOW, now) if us else None)
                         sender.send("/presses", body)
                         log.info("Button pressed at %s", timestamp)
                     elif hw.btn_led:
@@ -737,18 +832,6 @@ def main():
                     log.info("Day (light %s %%): LEDs on, presses count.", light)
                     led.set_night(False)
                     
-            # PIR: count rising edges (only after the warm-up)
-            if hw.pir:
-                if not pir_ready and now >= pir_ready_at:
-                    pir_ready = True
-                    log.info("PIR warm-up done: counting motion now.")
-                state = hw.pir.read()
-                if state == 1 and last_pir == 0 and pir_ready:
-                    motion_times.append(now)
-                    motion_since_sent += 1
-                last_pir = state
-            while motion_times and now - motion_times[0] > MOTION_WINDOW:
-                motion_times.popleft()
 
             # Timed readings: one POST /readings with all sensors due now
             due = {group for group, t in next_due.items() if now >= t}
@@ -759,12 +842,13 @@ def main():
                         next_due[group] = now + INTERVALS[group]
 
                 body = {"station_id": STATION_ID, "timestamp": utc_now_iso()}
-                body.update(read_values(hw, sgp, due - {"pir_count"}))
-                if "pir_count" in due and hw.pir:
-                    body["motion_count"] = motion_since_sent
-                    body["interval_s"] = round(now - last_pir_sent)
-                    motion_since_sent = 0
-                    last_pir_sent = now
+                body.update(read_values(hw, sgp, due - {"passerby_count"}))
+                if "passerby_count" in due and us:
+                    total = us.total()
+                    body["motion_count"] = total - total_at_last_sent
+                    body["interval_s"] = round(now - last_count_sent)
+                    total_at_last_sent = total
+                    last_count_sent = now
                 if len(body) > 2:                      # more than station_id + timestamp
                     sender.send("/readings", body)
 
@@ -772,6 +856,8 @@ def main():
     except KeyboardInterrupt:
         log.info("Stopping (Ctrl+C)...")
     finally:
+        if us:
+            us.stop()
         status.stop()
         led.stop()
         hw.close()

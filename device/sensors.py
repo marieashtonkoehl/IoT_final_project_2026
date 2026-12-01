@@ -18,7 +18,7 @@ from smbus2 import i2c_msg
 # Pins and addresses (see docs/wiring.md)
 BTN_LED_PIN = 5        # D5: LED inside the button
 BTN_PIN = 6            # D5 second pin: button
-PIR_PIN = 16           # D16: PIR motion sensor
+US_PIN = 22            # D22: ultrasonic distance sensor (trigger and echo on one pin)
 LIGHT_CH = 0           # A0
 SOIL_CH = 2            # A2
 I2C_BUS = 1
@@ -236,3 +236,73 @@ def segments_for(level, maximum):
     if level >= maximum:
         return BAR_SEGMENTS
     return min(BAR_SEGMENTS - 1, math.ceil(level * BAR_SEGMENTS / maximum))
+
+
+# Ultrasonic distance sensor: Grove v2.0 on D22, from device/tests/test_ultrasonic_vs_pir.py (#75, #88)
+
+US_ECHO_START_TIMEOUT = 0.002   # s: the echo must start within 2 ms after the trigger
+US_ECHO_MAX = 0.025             # s: longer = nothing in range (~430 cm; the sensor measures 3-350 cm)
+
+
+def measure_cm(sig, gpio_class):
+    """One distance measurement in cm, or None (no echo / nothing in range).
+
+    `sig` is the GPIO of the SIG pin: the same pin sends the trigger and
+    receives the echo. `gpio_class` is grove.gpio.GPIO (for OUT / IN).
+    """
+    # Trigger: a short high pulse (>= 10 us)
+    sig.dir(gpio_class.OUT)
+    sig.write(0)
+    time.sleep(0.000002)
+    sig.write(1)
+    time.sleep(0.00001)
+    sig.write(0)
+
+    # Echo: the same pin goes high; its length is the travel time of the sound
+    sig.dir(gpio_class.IN)
+    t0 = time.perf_counter()
+    while not sig.read():
+        if time.perf_counter() - t0 > US_ECHO_START_TIMEOUT:
+            return None
+    start = time.perf_counter()
+    while sig.read():
+        if time.perf_counter() - start > US_ECHO_MAX:
+            return None
+    echo_us = (time.perf_counter() - start) * 1_000_000
+    return echo_us / 29 / 2     # sound: ~29 us per cm, there and back
+
+
+class PasserByCounter:
+    """Counts passers-by from distance readings (logic tested in #75).
+
+    Someone is counted when ENTER_READINGS readings in a row are closer than
+    `detect_cm`. The next person can only be counted after LEAVE_READINGS
+    readings in a row are far again, so one person in the beam counts once.
+    A reading without echo (None) is unknown and changes nothing.
+    """
+
+    ENTER_READINGS = 2      # "close" readings in a row to count someone
+    LEAVE_READINGS = 10     # "far" readings in a row (~0.6 s) before the next count
+
+    def __init__(self, detect_cm):
+        self.detect_cm = detect_cm
+        self.close_streak = 0
+        self.far_streak = 0
+        self.someone_there = False
+
+    def update(self, cm):
+        """One reading. Returns True when a new passer-by was counted."""
+        if cm is None:
+            return False
+        if cm < self.detect_cm:
+            self.close_streak += 1
+            self.far_streak = 0
+            if not self.someone_there and self.close_streak >= self.ENTER_READINGS:
+                self.someone_there = True
+                return True
+        else:
+            self.far_streak += 1
+            self.close_streak = 0
+            if self.someone_there and self.far_streak >= self.LEAVE_READINGS:
+                self.someone_there = False
+        return False
