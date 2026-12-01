@@ -9,6 +9,7 @@ or raises an exception if the sensor does not answer. station.py turns a
 failed read into `null` (never 0).
 """
 
+import math
 import struct
 import time
 
@@ -178,3 +179,60 @@ def read_sgp30(bus):
     """
     eco2_ppm, tvoc_ppb = _sgp30_command(bus, SGP30_MEASURE_IAQ, 0.012, words=2)
     return tvoc_ppb, eco2_ppm
+
+
+# LED bar: Grove LED Bar v2.0 (MY9221), from device/tests/test_button_ledbar.py (#28)
+
+BAR_DATA_PIN = 18      # D18: data
+BAR_CLK_PIN = 19       # D18 second pin: clock
+BAR_SEGMENTS = 10
+
+
+class LedBar:
+    """Grove LED Bar v2.0 driver. Only ONE thread may call show()."""
+
+    def __init__(self, gpio_class):
+        # gpio_class = grove.gpio.GPIO (passed in, so this file needs no grove import)
+        self.data = gpio_class(BAR_DATA_PIN, gpio_class.OUT)
+        self.clk = gpio_class(BAR_CLK_PIN, gpio_class.OUT)
+        self._clk_state = 0
+        self.show(0)
+
+    def _send16(self, value):
+        """Send 16 bits; the chip reads one bit on every clock edge."""
+        for _ in range(16):
+            self.data.write(1 if value & 0x8000 else 0)
+            self._clk_state ^= 1
+            self.clk.write(self._clk_state)
+            value <<= 1
+
+    def _latch(self):
+        """Tell the chip to show the data it just received."""
+        self.data.write(0)
+        time.sleep(0.0005)
+        for _ in range(4):
+            self.data.write(1)
+            self.data.write(0)
+
+    def show(self, segments):
+        """Light the first `segments` LEDs (0..10)."""
+        segments = max(0, min(BAR_SEGMENTS, segments))
+        self._send16(0x0000)                       # command word
+        for i in range(BAR_SEGMENTS):
+            self._send16(0xFF if i < segments else 0x00)
+        self._send16(0x0000)                       # 2 unused channels
+        self._send16(0x0000)
+        self._latch()
+
+
+def segments_for(level, maximum):
+    """How many of the 10 LEDs to light for `level` of `maximum`.
+
+    7 of 10 -> 7, 3 of 5 -> 6. The bar is only full when level == maximum,
+    and the first press always lights at least one LED (e.g. 1 of 20 -> 1).
+    """
+    if maximum <= 0 or level <= 0:
+        return 0
+    if level >= maximum:
+        return BAR_SEGMENTS
+    return min(BAR_SEGMENTS - 1, math.ceil(level * BAR_SEGMENTS / maximum))

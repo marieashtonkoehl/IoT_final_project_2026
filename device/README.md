@@ -60,10 +60,12 @@ Bar full!
 - sends every button press to `POST /presses` with all current sensor values (timestamp = moment of the press)
 - sends timed readings to `POST /readings`; interval per sensor from `READ_INTERVAL_*_SECONDS` in `.env` (defaults are used while empty)
 - publishes the station status on MQTT `pollinator/<station_id>/status` (retained), last will = `online: false`
+- shows the progress toward the next plant on the LED bar (D18): listens on MQTT `pollinator/<station_id>/cmd/led`. The full bar blinks for 3 s when a plant is earned, and the whole bar blinks twice when a press is rejected (cooldown / daily cap)
 - ignores the PIR for the first 60 s after start (warm-up), so `motion_count_10min` is `null` during that time
-- does not decide anything itself: cooldown, daily cap and plants are decided by the back end
+- night mode (#57): when the light stays below `NIGHT_LIGHT_PCT` (default 10 %, checked every 10 s, 3 checks in a row), the LED bar and the button LED stay off and presses are ignored (not sent to the back end, agreed in the team). Timed readings go on. Back to day above `NIGHT_LIGHT_PCT` + 5 %. `NIGHT_LIGHT_PCT=0` turns it off
+- apart from the night mode, it does not decide anything itself: cooldown, daily cap and plants are decided by the back end
 
-LED bar commands (#28) and the latch (#41) are not included yet.
+The latch (#41) is not included yet.
 
 ### Run it by hand
 
@@ -97,13 +99,18 @@ INFO    PIR warm-up done: counting motion now.
 
 ### Run it as a service (starts after reboot)
 
-`pollinator-device.service` assumes user `haem` and the repo in `/home/haem/IoT_final_project_2026`.
+The unit file is [deploy/pollinator-device.service](../deploy/pollinator-device.service). It assumes user `haem` and the repo in `/home/haem/IoT_final_project_2026`.
 
 ```bash
 sudo systemctl enable systemd-time-wait-sync    # once: lets the service wait for the synced clock
-sudo cp device/pollinator-device.service /etc/systemd/system/
+sudo cp deploy/pollinator-device.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now pollinator-device
 journalctl -u pollinator-device -f              # live log
+tail -f logs/device.log                         # same log, from the file
 sudo systemctl disable --now pollinator-device  # turn off again
 ```
+
+The script also writes its log to `logs/device.log` in the repo root (`LOG_DIR` in `.env`), rotated at 1 MB with 5 old files kept. Also when started by hand.
+
+Full steps for both services (back end + device), log files and a reboot test → [deploy/README.md](../deploy/README.md#start-everything-after-reboot-issue-37).
