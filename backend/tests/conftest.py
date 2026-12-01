@@ -64,6 +64,7 @@ def clock(monkeypatch):
     fake = {"now": utc(TEST_NOW)}
     monkeypatch.setattr(main, "now_utc", lambda: fake["now"])
     monkeypatch.setattr(mqtt, "now_utc", lambda: fake["now"])  # MQTT checks the same clock
+    monkeypatch.setattr(storage, "now_utc", lambda: fake["now"])  # dashboard range cutoffs
     return fake
 
 

@@ -31,23 +31,13 @@ log = logging.getLogger(__name__)
 
 FRONTEND_DIR: Path = REPO_ROOT / "frontend"
 
-# TODO: fake "latest values" until storage has a "latest reading" query
-# (newest `environment` point from InfluxDB).
-# Key names = fields of `environment` in docs/data-model.md.
-LATEST_READING = {
-    "temperature_c": 24.0,
-    "humidity_pct": 50.0,
-    "light_pct": 80.0,
-    "pressure_hpa": 1013.0,
-    "soil_moisture_pct": 40.0,
-    "tvoc_ppb": 100,
-    "eco2_ppm": 600,
-}
-
-
 def get_latest_reading():
-    """Return the latest sensor reading (fake for now)."""
-    return LATEST_READING
+    """Newest value of every sensor, plus `timestamp` of the newest reading.
+
+    Empty dict if nothing is stored yet. If InfluxDB is down,
+    StorageUnavailable goes up to the handler (503): never fake values.
+    """
+    return storage.get_latest_environment(settings.station_id)
 
 
 @asynccontextmanager
@@ -426,6 +416,38 @@ def get_conditions() -> dict:
         "air_quality": air_quality_level(r.get("tvoc_ppb"), r.get("eco2_ppm")),
     }
 
+
+@app.get(
+    "/api/dashboard",
+    tags=["web page"],
+    summary="Dashboard data: live readings, presses per day, and conditions over time",
+    description=(
+        "Returns `latest` sensor readings for live gauges, `presses_per_day`, "
+        "and `conditions` time series for the selected `range` (`24h`, `7d`, `30d`)."
+    ),
+    responses=DATABASE_DOWN_RESPONSE,
+)
+def get_dashboard(range: str = "24h") -> dict:
+    if range not in {"24h", "7d", "30d"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid range. Use one of: 24h, 7d, 30d.",
+        )
+
+    # Database down: StorageUnavailable -> 503 (see the handler above),
+    # so the page can show "database not answering" instead of empty charts.
+    latest = get_latest_reading()
+    presses_per_day = storage.get_presses_per_day(settings.station_id, range)
+    conditions = storage.get_environment_series(settings.station_id, range)
+
+    return {
+        "range": range,
+        "latest": latest,
+        "presses_per_day": presses_per_day,
+        "conditions": conditions,
+    }
+
+
 @app.get(
     "/pi-status",
     response_model=PiStatusOut,
@@ -448,6 +470,8 @@ def get_pi_status() -> PiStatusOut:
         cpu_load_1m=latest.get("cpu_load_1m"),
         disk_used_pct=latest.get("disk_used_pct"),
     )
+
+
 # Web page
 
 # Serve the files in frontend/ at "/" (html=True: "/" shows index.html).

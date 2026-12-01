@@ -4,9 +4,17 @@ The web page for operators and partners (Ayuntamiento). Served by the FastAPI ba
 
 Shows: charts and live gauges, station status, progress towards the next plant, today's conditions level, analytics report, a map of the station and Bilbao green spaces, settings, and a manual unlock button.
 
-- Charts and gauges: **Apache ECharts**. The ECharts file is kept in this folder, not loaded from a CDN.
-- Data: only from the back end's REST endpoints (JSON). The page never talks to MQTT or the database.
-- Refresh: every 10 s, set by `REFRESH_SECONDS` at the top of the page script. Charts show the last 24 h by default (picker: 24 h / 7 d / 30 d).
+Files:
+
+- `index.html`: station overview at `/` (progress, conditions levels).
+- `dashboard.html`: dashboard at `/dashboard.html` (gauges, presses per day, condition charts; issue #33). `?demo` shows sample values without the back end.
+- `echarts.min.js`: Apache ECharts 5.5.1.
+
+Notes:
+
+- Charts and gauges: **Apache ECharts**. The ECharts file (`echarts.min.js`) is kept in this folder, not loaded from a CDN, so the page works without internet.
+- Data: only from the back end's REST endpoints (JSON): `/api/dashboard`, `/conditions`, `/status`. The page never talks to MQTT or the database.
+- Refresh: gauges, levels and progress every 10 s (`REFRESH_SECONDS` in `index.html`, `GAUGE_REFRESH_MS` in `dashboard.html`, at the top of the page script). The charts load `/api/dashboard` on opening and when the range changes. They show the last 24 h by default (picker: 24 h / 7 d / 30 d), with times in local time (Europe/Madrid).
 - Map library: still open, see [#46](https://github.com/marieashtonkoehl/IoT_final_project_2026/issues/46).
 
 Endpoints → [docs/architecture.md](../docs/architecture.md#rest-endpoints).
