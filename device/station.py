@@ -14,6 +14,9 @@ deploy/pollinator-device.service). It:
   PIR can trigger falsely while it settles).
 - publishes the station status on MQTT pollinator/<station_id>/status
   (retained), with a last will that says online = false.
+- night mode (#57): when the light sensor stays below NIGHT_LIGHT_PCT, the
+  LED bar and the button LED stay off and presses are ignored (not sent).
+  Timed readings go on as usual.
 
 The device script does NOT decide anything about cooldown, daily cap or
 plants: the back end does (backend/app/rules.py) and later sends commands
@@ -73,6 +76,11 @@ INTERVALS = {
     "pir_count": env_int("READ_INTERVAL_PIR_COUNT_SECONDS", 600),
 }
 
+# Night mode (#57): below this light value (light_pct, %) it is night. LEDs off,
+# presses ignored. Empty = 10 (same "dark" limit as backend/app/conditions.py).
+# 0 = night mode off (e.g. for a demo in a dark room).
+NIGHT_LIGHT_PCT = int(os.getenv("NIGHT_LIGHT_PCT", "").strip() or 10)
+
 # Sensors sent with every button press (PIR is added separately)
 PRESS_GROUPS = {"temp_humidity", "light", "pressure", "soil_moisture", "sgp30"}
 
@@ -93,11 +101,21 @@ MQTT_CLIENT_ID = "pollinator-device"   # docs/data-model.md (MQTT section)
 FULL_HOLD = 3.0          # seconds the full bar is shown when a plant is earned
 REJECT_BLINK_MAX_AGE = 10  # s: only blink for a rejected press that just happened
 
+NIGHT_CHECK_EVERY = 10   # seconds between two light checks for the night mode
+NIGHT_CONFIRM = 3        # checks in a row needed to switch (a shadow doesn't switch it)
+NIGHT_HYSTERESIS = 5     # % above NIGHT_LIGHT_PCT needed to switch back to day
+
+# Checked here, after NIGHT_HYSTERESIS is known: above 95 the station could
+# never switch back to day, below 0 makes no sense.
+if not 0 <= NIGHT_LIGHT_PCT <= 100 - NIGHT_HYSTERESIS:
+    sys.exit(f"NIGHT_LIGHT_PCT={NIGHT_LIGHT_PCT} in .env is not valid: "
+             f"use 0 (night mode off) to {100 - NIGHT_HYSTERESIS}.")
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)-7s %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+
 # Also write the log to <LOG_DIR>/device.log (#37).
 LOG_DIR = REPO_ROOT / (os.getenv("LOG_DIR", "").strip() or "logs")
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -401,6 +419,7 @@ class LedBarController:
         self.maximum = 10
         self._thread = None
         self._blink_waiting = threading.Event()   # a blink is already in the queue
+        self.night = False           # night mode (#57): bar stays off
 
     def start(self):
         if self.bar is None:
@@ -426,6 +445,13 @@ class LedBarController:
         self._blink_waiting.set()
         self.events.put(("reject",))
 
+    def set_night(self, night):
+        """Night mode on / off (#57). At night the bar stays off; the level
+        from the back end is still remembered and shown again in the morning."""
+        if self.bar is None:
+            return
+        self.events.put(("night", night))
+
     def stop(self):
         if self._thread is None:
             return
@@ -439,15 +465,21 @@ class LedBarController:
                 if event[0] == "stop":
                     self.bar.show(0)
                     return
-                if event[0] == "level":
+                if event[0] == "night":
+                    self.night = event[1]
+                    self.bar.show(0 if self.night else self._current())
+                elif event[0] == "level":
                     _, self.level, self.maximum = event
-                    if self.maximum > 0 and self.level >= self.maximum:
+                    if self.night:
+                        pass                # remembered, shown again in the morning
+                    elif self.maximum > 0 and self.level >= self.maximum:
                         self._plant_earned()
                     else:
                         self.bar.show(sensors.segments_for(self.level, self.maximum))
                 elif event[0] == "reject":
                     self._blink_waiting.clear()
-                    self._blink()
+                    if not self.night:
+                        self._blink()
             except Exception:
                 log.exception("LED bar error, ignored")
 
@@ -477,6 +509,46 @@ class LedBarController:
             self.bar.show(sensors.BAR_SEGMENTS)
             time.sleep(0.15)
         self.bar.show(self._current())
+
+# Night mode (#57)
+
+class NightMode:
+    """Decides day / night from the light sensor.
+
+    Switches only after NIGHT_CONFIRM checks in a row agree, so a shadow or a
+    car's headlights don't switch it. Back to day only above
+    NIGHT_LIGHT_PCT + NIGHT_HYSTERESIS, so it doesn't flicker at dusk.
+    The first valid value decides right away (no waiting after a start).
+    A failed light sensor (None) keeps the current mode.
+    """
+
+    def __init__(self, threshold):
+        self.threshold = threshold
+        self.night = None        # unknown until the first light value
+        self._streak = 0         # checks in a row that want the other mode
+
+    @property
+    def is_night(self):
+        return self.night is True
+
+    def update(self, light_pct):
+        """One light value. Returns True / False when the mode changes, else None."""
+        if light_pct is None:
+            return None
+        if self.night is None:
+            self.night = light_pct < self.threshold
+            return self.night
+        if self.night:
+            wants_other = light_pct >= self.threshold + NIGHT_HYSTERESIS
+        else:
+            wants_other = light_pct < self.threshold
+        self._streak = self._streak + 1 if wants_other else 0
+        if self._streak < NIGHT_CONFIRM:
+            return None
+        self._streak = 0
+        self.night = not self.night
+        return self.night
+
 
 # Station status (MQTT)
 
@@ -607,6 +679,13 @@ def main():
     last_btn_change = 0.0           # time of the last accepted button change (debounce)
     last_pir = 0
 
+    night = NightMode(NIGHT_LIGHT_PCT)
+    next_night_check = now
+    if NIGHT_LIGHT_PCT <= 0:
+        log.info("Night mode off (NIGHT_LIGHT_PCT=0).")
+    elif hw.adc is None:
+        log.warning("Night mode off: no light sensor (HAT ADC missing).")
+
     log.info("Running. Ctrl+C to stop.")
     try:
         while True:
@@ -620,7 +699,9 @@ def main():
                 if state != last_btn and now - last_btn_change >= DEBOUNCE:
                     last_btn_change = now
                     last_btn = state
-                    if state == sensors.PRESSED:
+                    if state == sensors.PRESSED and night.is_night:
+                        log.info("Button pressed at night: ignored (#57)")
+                    elif state == sensors.PRESSED:
                         timestamp = utc_now_iso()      # moment of the press
                         if hw.btn_led:
                             hw.btn_led.write(1)
@@ -634,6 +715,21 @@ def main():
                     elif hw.btn_led:
                         hw.btn_led.write(0)
 
+            # Night mode (#57): check the light every NIGHT_CHECK_EVERY s
+            if NIGHT_LIGHT_PCT > 0 and hw.adc and now >= next_night_check:
+                next_night_check = now + NIGHT_CHECK_EVERY
+                light = read_adc_value(hw, sensors.read_light_pct, "light sensor")
+                changed = night.update(light)
+                if changed is True:
+                    log.info("Night (light %s %% < %d %%): LEDs off, presses are ignored.",
+                             light, NIGHT_LIGHT_PCT)
+                    led.set_night(True)
+                    if hw.btn_led:
+                        hw.btn_led.write(0)
+                elif changed is False:
+                    log.info("Day (light %s %%): LEDs on, presses count.", light)
+                    led.set_night(False)
+                    
             # PIR: count rising edges (only after the warm-up)
             if hw.pir:
                 if not pir_ready and now >= pir_ready_at:

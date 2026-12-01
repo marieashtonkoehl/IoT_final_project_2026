@@ -57,6 +57,7 @@ Response:
 ```
 
 - The device does not decide if the press counts. The back end applies cooldown and daily cap.
+- At night (light below `NIGHT_LIGHT_PCT`, #57) the device sends no presses at all.
 - `result` is one of `accepted`, `cooldown`, `daily_cap`.
 - `tvoc_ppb` and `eco2_ppm` are the latest SGP30 values (see below).
 
