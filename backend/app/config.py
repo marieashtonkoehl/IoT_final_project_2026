@@ -77,7 +77,9 @@ def load_settings() -> Settings:
     """Build a Settings object from the environment (and .env)."""
     return Settings(
         station_id=_get_str("STATION_ID", "deusto-ria-01"),
-        press_cooldown_seconds=_get_int("PRESS_COOLDOWN_SECONDS", 300),
+        # At least 1 s: InfluxDB keeps whole seconds, and two accepted presses
+        # in the same second would become one point (see .env.example).
+        press_cooldown_seconds=max(1, _get_int("PRESS_COOLDOWN_SECONDS", 300)),
         daily_press_cap=_get_int("DAILY_PRESS_CAP", 50),
         presses_per_plant=_get_int("PRESSES_PER_PLANT", 10),
         max_future_skew_seconds=_get_int("MAX_FUTURE_SKEW_SECONDS", 300),

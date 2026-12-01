@@ -39,6 +39,7 @@ Sent on every press (issue #26).
 {
   "station_id": "deusto-ria-01",
   "timestamp": "2026-11-20T11:42:05Z",
+  "press_id": "3f6c2a9e-8b1d-4e7a-9c55-0d2b7e41a6f3",
   "temperature_c": 17.4,
   "humidity_pct": 62.0,
   "light_pct": 71.3,
@@ -59,6 +60,7 @@ Response:
 - The device does not decide if the press counts. The back end applies cooldown and daily cap.
 - At night (light below `NIGHT_LIGHT_PCT`, #57) the device sends no presses at all.
 - `result` is one of `accepted`, `cooldown`, `daily_cap`.
+- `press_id` is a UUID the device creates for every press. When the device sends a press again because its first try timed out (#81), it must keep the same `press_id`. A press with the same `press_id` as the last accepted press is treated as that resend: it gets `accepted` and the current count again (`presses_per_plant` if that press earned the plant). Nothing is stored, the count does not change, and no unlock is sent; only the LED level is sent again (the current level, so 0 if that press earned the plant). A press without `press_id` (optional, e.g. old device code or curl) is never treated as a resend and goes through the normal rules. A resent rejected press is still stored twice, which only affects statistics. If saving the first try failed with 503 but InfluxDB had written the point anyway, and that press earned a plant, the unlock is not sent: use the manual unlock (#60).
 - `tvoc_ppb` and `eco2_ppm` are the latest SGP30 values (see below).
 
 ### Timed sensor reading: `POST /readings`
@@ -164,7 +166,7 @@ InfluxDB 2, in Docker on the Pi. It is the only database.
 
 | Measurement | Tags | Fields (type, unit) | Written when |
 |---|---|---|---|
-| `presses` | `station_id`, `result` (`accepted` / `cooldown` / `daily_cap`) | `count` (int, always 1)<br/>`progress_count` (int, accepted presses in current cycle after this press)<br/>`temperature_c` (float, °C)<br/>`humidity_pct` (float, %)<br/>`light_pct` (float, %)<br/>`pressure_hpa` (float, hPa)<br/>`soil_moisture_pct` (float, %)<br/>`tvoc_ppb` (int, ppb)<br/>`eco2_ppm` (int, ppm)<br/>`motion_count_10min` (int, count) | Every press, accepted or rejected |
+| `presses` | `station_id`, `result` (`accepted` / `cooldown` / `daily_cap`) | `count` (int, always 1)<br/>`progress_count` (int, accepted presses in current cycle after this press)<br/>`press_id` (string, UUID from the device; a field, not a tag, because it is unique per press; missing if the device sent none)<br/>`temperature_c` (float, °C)<br/>`humidity_pct` (float, %)<br/>`light_pct` (float, %)<br/>`pressure_hpa` (float, hPa)<br/>`soil_moisture_pct` (float, %)<br/>`tvoc_ppb` (int, ppb)<br/>`eco2_ppm` (int, ppm)<br/>`motion_count_10min` (int, count) | Every press, accepted or rejected |
 
 - On start, the back end restores the current progress from `progress_count` of the newest `presses` point. The press that earns a plant is stored with `progress_count` = `presses_per_plant` (e.g. 10), so a restored value `>= presses_per_plant` means the new cycle starts at 0.
 - The daily cap counts `accepted` presses since midnight Europe/Madrid (the query converts that local midnight to UTC).

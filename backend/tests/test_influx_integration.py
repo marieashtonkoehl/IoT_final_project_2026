@@ -104,6 +104,30 @@ def test_presses_and_restart_with_real_influxdb(client, influx_store):
     assert len(rows) == 2  # both rejected presses were stored
 
 
+def test_resend_by_press_id_with_real_influxdb(client, influx_store):
+    id_a = "3f6c2a9e-8b1d-4e7a-9c55-0d2b7e41a6f3"
+    id_b = "9b2e7d14-5c3a-4f08-a1e6-7d9c0b3f52aa"
+
+    def press(time: str, press_id: str) -> dict:
+        return client.post("/presses", json=make_press(time, press_id)).json()
+
+    assert press("2026-11-20T11:00:00Z", id_a)["result"] == "accepted"
+    # Real second press in the same second (other id): cooldown, stored.
+    assert press("2026-11-20T11:00:00Z", id_b)["result"] == "cooldown"
+    # The newest ACCEPTED press_id is read back from InfluxDB (string field).
+    assert storage.get_last_accepted_press_id("deusto-ria-01") == id_a
+    # Resend of the accepted press: same answer, nothing stored.
+    assert press("2026-11-20T11:00:00Z", id_a) == {
+        "result": "accepted", "count": 1, "presses_per_plant": 3
+    }
+    rows = influx_store.query(
+        f"from(bucket: {flux_string(influx_store.bucket)}) {ONE_DAY}"
+        ' |> filter(fn: (r) => r._measurement == "presses" and r._field == "press_id")'
+        ' |> group() |> keep(columns: ["_time", "_value"])'
+    )
+    assert sorted(row.get_value() for row in rows) == sorted([id_a, id_b])
+
+
 def test_reading_with_real_influxdb(client, influx_store):
     body = {
         "station_id": "deusto-ria-01",

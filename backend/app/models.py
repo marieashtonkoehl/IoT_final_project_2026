@@ -13,6 +13,7 @@ Sensor fields are all optional and may be `null`: a sensor that fails sends
 
 from datetime import datetime, timezone
 from typing import Literal, Optional
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 PRESS_EXAMPLE = {
     "station_id": "deusto-ria-01",
     "timestamp": "2026-11-20T11:42:05Z",
+    "press_id": "3f6c2a9e-8b1d-4e7a-9c55-0d2b7e41a6f3",
     "temperature_c": 17.4,
     "humidity_pct": 62.0,
     "light_pct": 71.3,
@@ -109,6 +111,14 @@ class PressIn(SensorMessage):
 
     model_config = ConfigDict(json_schema_extra={"examples": [PRESS_EXAMPLE]})
 
+    # Optional: a press without press_id (old device code, curl) still works,
+    # it just can't be recognised as a resend.
+    press_id: Optional[UUID] = Field(
+        None,
+        description="Unique id of this press (UUID), made by the device. "
+        "Kept the same when the device sends the press again, so the back end "
+        "can recognise the resend.",
+    )
     motion_count_10min: Optional[int] = Field(
         None, ge=0, description="PIR triggers in the last 10 minutes."
     )
