@@ -31,29 +31,13 @@ log = logging.getLogger(__name__)
 
 FRONTEND_DIR: Path = REPO_ROOT / "frontend"
 
-# TODO: fake "latest values" until storage has a "latest reading" query
-# (newest `environment` point from InfluxDB).
-# Key names = fields of `environment` in docs/data-model.md.
-LATEST_READING = {
-    "temperature_c": 24.0,
-    "humidity_pct": 50.0,
-    "light_pct": 80.0,
-    "pressure_hpa": 1013.0,
-    "soil_moisture_pct": 40.0,
-    "tvoc_ppb": 100,
-    "eco2_ppm": 600,
-}
-
-
 def get_latest_reading():
-    """Return the latest sensor reading from storage, falling back to sample values."""
-    try:
-        latest = storage.get_latest_environment(settings.station_id)
-        if latest:
-            return latest
-    except storage.StorageUnavailable:
-        pass
-    return LATEST_READING
+    """Newest value of every sensor, plus `timestamp` of the newest reading.
+
+    Empty dict if nothing is stored yet. If InfluxDB is down,
+    StorageUnavailable goes up to the handler (503): never fake values.
+    """
+    return storage.get_latest_environment(settings.station_id)
 
 
 @asynccontextmanager
@@ -387,13 +371,11 @@ def get_dashboard(range: str = "24h") -> dict:
             detail="Invalid range. Use one of: 24h, 7d, 30d.",
         )
 
-    latest = get_latest_reading() or {}
-    try:
-        presses_per_day = storage.get_presses_per_day(settings.station_id, range)
-        conditions = storage.get_environment_series(settings.station_id, range)
-    except storage.StorageUnavailable:
-        presses_per_day = []
-        conditions = {}
+    # Database down: StorageUnavailable -> 503 (see the handler above),
+    # so the page can show "database not answering" instead of empty charts.
+    latest = get_latest_reading()
+    presses_per_day = storage.get_presses_per_day(settings.station_id, range)
+    conditions = storage.get_environment_series(settings.station_id, range)
 
     return {
         "range": range,

@@ -31,7 +31,7 @@ from urllib3.exceptions import HTTPError
 
 from app.config import settings
 from app.models import PiHealthIn, PressIn, ReadingIn
-
+from app.rules import LOCAL_TZ  # the "day" of the daily cap: Europe/Madrid
 
 class StorageUnavailable(Exception):
     """The database could not be reached, or refused the request.
@@ -228,6 +228,8 @@ class MemoryStore:
             for field in ENVIRONMENT_FIELDS:
                 if field in row.get("fields", {}):
                     latest[field] = row["fields"][field]
+        if env_rows:
+            latest["timestamp"] = env_rows[-1]["time"]
         return latest
 
     def environment_series(self, station_id: str, range_str: str = "24h") -> Dict[str, List[dict]]:
@@ -262,10 +264,11 @@ class MemoryStore:
             r for r in self.records
             if r.get("measurement") == "presses"
             and r.get("tags", {}).get("station_id") == station_id
+            and r.get("tags", {}).get("result") == "accepted"
             and r["time"].timestamp() >= cutoff
         ]
         for row in rows:
-            day_key = row["time"].astimezone(timezone.utc).strftime("%Y-%m-%d")
+            day_key = row["time"].astimezone(LOCAL_TZ).strftime("%Y-%m-%d")
             val = int(row.get("fields", {}).get("count", 1))
             totals[day_key] = totals.get(day_key, 0) + val
 
@@ -386,7 +389,13 @@ RANGE_DURATIONS = {
     "7d": "7d",
     "30d": "30d",
 }
-
+# Charts: one averaged point per window, so 30 days stay small for the Pi
+# (about 150 points per sensor instead of tens of thousands).
+SERIES_WINDOWS = {
+    "24h": "10m",
+    "7d": "1h",
+    "30d": "6h",
+}
 
 def normalize_range(range_str: Optional[str]) -> str:
     """Return a supported range ('24h', '7d', '30d'), defaulting to '24h'."""
@@ -409,8 +418,10 @@ from(bucket: {flux_string(bucket)})
 
 
 def environment_series_query(bucket: str, station_id: str, range_str: str) -> str:
-    """Query: time series for `environment` fields over `range_str`."""
-    window = RANGE_DURATIONS[normalize_range(range_str)]
+    """Query: time series for `environment` fields over `range_str`, averaged per window."""
+    norm = normalize_range(range_str)
+    window = RANGE_DURATIONS[norm]
+    every = SERIES_WINDOWS[norm]
     fields_expr = " or ".join(
         f"r._field == {flux_string(f)}" for f in ENVIRONMENT_FIELDS
     )
@@ -419,17 +430,26 @@ from(bucket: {flux_string(bucket)})
   |> range(start: -{window}, stop: {flux_time(RANGE_STOP)})
   |> filter(fn: (r) => r._measurement == {flux_string("environment")} and r.station_id == {flux_string(station_id)} and ({fields_expr}))
   |> sort(columns: ["_time"])
+  |> aggregateWindow(every: {every}, fn: mean, createEmpty: false, timeSrc: "_start")
 """
 
 
 def presses_per_day_query(bucket: str, station_id: str, range_str: str) -> str:
-    """Query: daily sum of `count` in `presses` over `range_str`."""
+    """Query: accepted presses per local day (Europe/Madrid, like the daily cap).
+
+    timeSrc "_start": each day is labelled with its own date (the default
+    "_stop" would label it with the next day's midnight).
+    """
     window = RANGE_DURATIONS[normalize_range(range_str)]
     return f"""
+import "timezone"
+
+option location = timezone.location(name: "Europe/Madrid")
+
 from(bucket: {flux_string(bucket)})
   |> range(start: -{window}, stop: {flux_time(RANGE_STOP)})
-  |> filter(fn: (r) => r._measurement == {flux_string("presses")} and r.station_id == {flux_string(station_id)} and r._field == {flux_string("count")})
-  |> aggregateWindow(every: 1d, fn: sum, createEmpty: false)
+  |> filter(fn: (r) => r._measurement == {flux_string("presses")} and r.station_id == {flux_string(station_id)} and r.result == {flux_string("accepted")} and r._field == {flux_string("count")})
+  |> aggregateWindow(every: 1d, fn: sum, createEmpty: false, timeSrc: "_start")
   |> sort(columns: ["_time"])
 """
 
@@ -511,6 +531,8 @@ class InfluxStore:
             field = row.get_field()
             if field in ENVIRONMENT_FIELDS and row.get_value() is not None:
                 result[field] = row.get_value()
+        if rows:
+            result["timestamp"] = max(row.get_time() for row in rows).astimezone(timezone.utc)
         return result
 
     def environment_series(self, station_id: str, range_str: str = "24h") -> Dict[str, List[dict]]:
@@ -532,7 +554,7 @@ class InfluxStore:
             t = row.get_time()
             val = row.get_value()
             if t is not None and val is not None:
-                day_key = t.astimezone(timezone.utc).strftime("%Y-%m-%d")
+                day_key = t.astimezone(LOCAL_TZ).strftime("%Y-%m-%d")
                 by_day[day_key] = by_day.get(day_key, 0) + int(val)
         return [{"date": d, "count": by_day[d]} for d in sorted(by_day.keys())]
 

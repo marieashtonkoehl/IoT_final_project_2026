@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The Pollinator Station</title>
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<!-- ECharts 5.5.1, kept in this folder (frontend/README.md: no CDN, works without internet) -->
+<script src="echarts.min.js"></script>
 <style>
   :root {
     --bg: #eef3e6; --panel: #fbfdf7; --ink: #1e2a1f; --muted: #5d6b5e; --line: #d5dfc8;
@@ -149,7 +150,7 @@
 
 <script>
 // ---- Configuration: match docs/data-model.md and the FastAPI routes ----
-const API_URL = "/api/dashboard";      // -> { latest, presses_per_day, conditions, updated_at? }
+const API_URL = "/api/dashboard";      // -> { range, latest (+ timestamp), presses_per_day, conditions }
 const CONDITIONS_URL = "/conditions";  // -> good/fair/poor levels
 const LOGIN_URL = "/login";
 const STATUS_URL = "/status";          // -> { count, presses_per_plant, last_press }
@@ -338,10 +339,17 @@ async function loadDashboard(range, onlyGauges) {
     return;
   }
   try {
-    const data = await getJson(`${API_URL}?range=${encodeURIComponent(range)}`);
-    const latest = data.latest || {};
-    renderGauges(latest); showLastReading(data.updated_at || latest.timestamp);
-    if (!onlyGauges) { renderPresses(data.presses_per_day); renderConditions(data.conditions); }
+    if (onlyGauges) {
+      // Every 10 s: only the newest values. /conditions is small; /api/dashboard
+      // would send all the chart data again.
+      const c = await getJson(CONDITIONS_URL);
+      renderGauges(c.readings); showLastReading(c.readings && c.readings.timestamp);
+    } else {
+      const data = await getJson(`${API_URL}?range=${encodeURIComponent(range)}`);
+      const latest = data.latest || {};
+      renderGauges(latest); showLastReading(latest.timestamp);
+      renderPresses(data.presses_per_day); renderConditions(data.conditions);
+    }
     setBanner(""); setSource(`Live · ${range}`);
   } catch (err) {
     if (err.auth) setBanner(`Login required. <a href="${LOGIN_URL}">Log in</a> and come back.`);
@@ -353,7 +361,7 @@ async function loadDashboard(range, onlyGauges) {
   } catch (e) {
     renderLeds(null);
     if (!e.auth) {
-      setBanner("The database is not answering: the numbers on this page may be placeholders, not real readings.");
+      setBanner("The database is not answering: the values on this page may be out of date.");
       setSource("Database unavailable", "bad");
     }
   }

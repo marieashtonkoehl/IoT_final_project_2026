@@ -48,6 +48,11 @@ def test_air_quality_missing_values():
 
 
 def test_conditions_endpoint(client):
+    client.post("/readings", json={
+        "station_id": "deusto-ria-01", "timestamp": "2026-11-20T11:45:00Z",
+        "temperature_c": 24.0, "humidity_pct": 50.0, "light_pct": 80.0,
+        "tvoc_ppb": 100, "eco2_ppm": 600,
+    })
     # Fails with 404 if the route is below app.mount("/") in main.py.
     response = client.get("/conditions")
     assert response.status_code == 200
@@ -57,3 +62,11 @@ def test_conditions_endpoint(client):
     assert body["pollinator_conditions"] != "unknown"
     assert body["air_quality"] != "unknown"
     assert body["readings"]["temperature_c"] == 24.0
+    assert body["readings"]["timestamp"] == "2026-11-20T11:45:00Z"
+
+
+def test_conditions_without_readings_are_unknown(client):
+    # No fake values: nothing stored yet -> empty readings, levels "unknown".
+    body = client.get("/conditions").json()
+    assert body["readings"] == {}
+    assert body["pollinator_conditions"] == "unknown"
