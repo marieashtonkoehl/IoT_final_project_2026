@@ -4,7 +4,8 @@ Runs on the Raspberry Pi all the time (systemd service, see
 deploy/pollinator-device.service). It:
 
 - sends every button press to the back end: POST /presses with all current
-  sensor values. The timestamp is taken at the moment of the press.
+  sensor values. The timestamp is taken at the moment of the press, and every
+  press gets its own press_id (UUID), kept when it is sent again (#98).
 - sends timed readings: POST /readings. Each sensor has its own interval
   (READ_INTERVAL_*_SECONDS in .env). A reading only contains the sensors
   that are due at that moment.
@@ -35,6 +36,7 @@ import signal
 import sys
 import threading
 import time
+import uuid
 from collections import deque
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
@@ -390,7 +392,8 @@ class ApiSender:
             try:
                 answer = response.json()
                 result = answer["result"]
-                log.info("Press %s -> %s, count %s/%s", body["timestamp"], result,
+                log.info("Press %s (%s) -> %s, count %s/%s", body["timestamp"],
+                         body.get("press_id"), result,
                          answer["count"], answer["presses_per_plant"])
             except (ValueError, KeyError) as err:
                 log.warning("Press %s sent, but the answer looked wrong (%s)", body["timestamp"], err)
@@ -705,7 +708,11 @@ def main():
                         timestamp = utc_now_iso()      # moment of the press
                         if hw.btn_led:
                             hw.btn_led.write(1)
-                        body = {"station_id": STATION_ID, "timestamp": timestamp}
+                        # press_id: a new UUID for every press. The sender keeps this
+                        # same body when it retries, so a resend after a timeout has
+                        # the same id and the back end doesn't count it twice (#81, #98).
+                        body = {"station_id": STATION_ID, "timestamp": timestamp,
+                                "press_id": str(uuid.uuid4())}
                         body.update(read_values(hw, sgp, PRESS_GROUPS))
                         # null during the PIR warm-up: no reliable count yet
                         body["motion_count_10min"] = (
