@@ -88,7 +88,7 @@ Expected log:
 ```text
 INFO      OK    BME280 (0x76/0x77)
 INFO      OK    SGP30 (0x58), warm-up 15 s
-INFO Ultrasonic: free distance about 240 cm, counting passers-by closer than 100 cm.
+INFO    Ultrasonic: free distance about 240 cm, counting passers-by closer than 100 cm.
 INFO    Running. Ctrl+C to stop.
 INFO    MQTT connected to localhost:1883
 INFO    Reading sent: temperature_c, humidity_pct, pressure_hpa, light_pct, soil_moisture_pct

@@ -123,6 +123,7 @@ NIGHT_HYSTERESIS = 5     # % above NIGHT_LIGHT_PCT needed to switch back to day
 if not 0 <= NIGHT_LIGHT_PCT <= 100 - NIGHT_HYSTERESIS:
     sys.exit(f"NIGHT_LIGHT_PCT={NIGHT_LIGHT_PCT} in .env is not valid: "
              f"use 0 (night mode off) to {100 - NIGHT_HYSTERESIS}.")
+    
 # The sensor measures 3-350 cm (#75).
 if not 3 <= ULTRASONIC_DETECT_CM <= 350:
     sys.exit(f"ULTRASONIC_DETECT_CM={ULTRASONIC_DETECT_CM} in .env is not valid: "
@@ -268,6 +269,7 @@ class Sgp30Reader:
             next_read += SGP30_READ_EVERY
             time.sleep(max(0.0, next_read - time.monotonic()))
 
+
 # Ultrasonic passer-by counter (background thread, #88)
 
 class UltrasonicCounter:
@@ -348,6 +350,8 @@ class UltrasonicCounter:
         if free <= self.detect_cm:
             log.warning("Ultrasonic: the free distance is not larger than ULTRASONIC_DETECT_CM. "
                         "If nobody stood in front of the sensor, lower ULTRASONIC_DETECT_CM in .env.")
+
+            
 # Reading sensor values
 
 def read_values(hw, sgp, groups):
@@ -832,7 +836,6 @@ def main():
                     log.info("Day (light %s %%): LEDs on, presses count.", light)
                     led.set_night(False)
                     
-
             # Timed readings: one POST /readings with all sensors due now
             due = {group for group, t in next_due.items() if now >= t}
             if due:
