@@ -1,6 +1,6 @@
 """Light sensor test
 Reads the sensor every second and prints the raw ADC value, the voltage,
-the light level in % and a qualitative level (dark / shade / bright).
+the light level in % and a qualitative level (dark / shade / bright / saturated).
  
 How to check it: cover it with your hand (about 1-4 %), then uncover it
 by a window in daylight or point a torch at it (about 100 %).
@@ -21,6 +21,7 @@ SAMPLES = 5        # readings averaged per line (less noise)
 MAX_RAW = 2870     # sensor ceiling: same raw for daylight and a torch is both 100 %
 DARK_BELOW = 10    # % under which it is dark
 SHADE_BELOW = 40   # % under which it is shade
+SATURATED_RAW = 2800   # from this raw the sensor is at its ceiling
 
 adc = ADC(address=0x08)  
 
@@ -33,8 +34,10 @@ def read_raw():
         time.sleep(0.02)
     return total / SAMPLES
 
-def level(pct):
-    """Qualitative level: dark / shade / bright."""
+def level(pct, raw):
+    """Qualitative level: dark / shade / bright / saturated."""
+    if raw >= SATURATED_RAW:
+        return "saturated"
     if pct < DARK_BELOW:
         return "dark"
     if pct < SHADE_BELOW:
@@ -44,7 +47,7 @@ def level(pct):
 
 # --- Test ---
 print(f"Light sensor on A{CHANNEL}. Ctrl+C to stop.")
-print(f"{'raw':>8} {'mV':>8} {'light %':>9}  level")
+print(f"{raw:8.0f} {mv:8.0f} {pct:9.1f}  {level(pct, raw)}")
 try:
     while True:
         raw = read_raw()
