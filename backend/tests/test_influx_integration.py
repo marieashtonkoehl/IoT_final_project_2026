@@ -80,6 +80,8 @@ def test_presses_and_restart_with_real_influxdb(client, influx_store):
         "count": 2,
         "presses_per_plant": 3,
         "last_press": "2026-11-20T11:00:20Z",
+        # 0: the server clock (TEST_NOW) is 1 Dec, these presses are from 20 Nov.
+        "presses_today": 0,
         # no MQTT status received yet (see test_mqtt.py)
         "online": None,
         "locker": None,

@@ -101,7 +101,7 @@ Used by the web page (login required, except `/health`):
 |---|---|---|
 | GET | `/health` | Back end is running (issue #23) |
 | POST | `/login`, `/logout` | Shared login / logout (issue #60) |
-| GET | `/status` | Progress (`count` / `presses_per_plant`), last press, station status, locker state |
+| GET | `/status` | Progress (`count` / `presses_per_plant`), last press, presses today (`presses_today`, since local midnight), station status, locker state |
 | GET | `/conditions` | Latest value of every sensor + good / fair / poor level (issue #32) |
 | GET | `/presses/summary?group=day\|hour&from=&to=` | Presses per day or per hour of day, by result |
 | GET | `/history/{field}?from=&to=&every=` | Time series for one sensor field (e.g. `temperature_c`), averaged per `every` (e.g. `15m`) |
