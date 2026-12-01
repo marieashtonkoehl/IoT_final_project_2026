@@ -213,10 +213,11 @@ def health() -> HealthOut:
         "Every press (accepted or not) is stored in InfluxDB, measurement `presses`.\n\n"
         "When `count` reaches `presses_per_plant`, the answer shows the full count "
         "(e.g. 10 of 10) and the count then starts again at 0.\n\n"
-        "A press with the same `timestamp` as the last accepted press is a "
+        "A press with the same `press_id` as the last accepted press is a "
         "resend by the device (its first try timed out): it gets `accepted` and "
-        "the current count again (`presses_per_plant` if it earned the plant), "
-        "and nothing is stored or sent over MQTT.\n\n"
+        "the current count again (`presses_per_plant` if it earned the plant). "
+        "Nothing is stored and no unlock is sent; only the LED level is sent "
+        "again. A press without `press_id` is never treated as a resend.\n\n"
         "The rules use the `timestamp` in the message, not the server clock. "
         + TIMESTAMP_CHECK_TEXT
     ),
@@ -228,22 +229,36 @@ def post_press(press: PressIn) -> PressOut:
     station_id = press.station_id
     last_accepted_time = storage.get_last_accepted_time(station_id)
 
-    # 0. Duplicate: the device sent the last accepted press again, because
-    #    its first try timed out before our answer arrived (issue #81). The
-    #    press was already counted, so answer like the first time and do
-    #    nothing else: no second point, no +1, and no MQTT command (never a
-    #    second unlock for one plant).
+    # 0. Duplicate: the device sent the last accepted press again (same
+    #    press_id), because its first try timed out before our answer
+    #    arrived (issue #81). The press was already counted, so answer like
+    #    the first time: no second point, no +1, and never a second unlock
+    #    for one plant. Only the LED level is sent again (see below).
+    #    A press without press_id is never a duplicate, so the database is
+    #    only asked when the press has one.
     #    Not covered (kept simple on purpose):
     #    - a resent REJECTED press is still stored twice (it affects statistics only).
     #    - if the resend arrives while the first request is still running
     #      (InfluxDB very slow), the first press isn't stored yet, so the
     #      resend is not recognised.
-    if rules.is_resent_press(press.timestamp, last_accepted_time):
+    press_id = str(press.press_id) if press.press_id is not None else None
+    last_accepted_press_id = (
+        storage.get_last_accepted_press_id(station_id) if press_id is not None else None
+    )
+    if rules.is_resent_press(press_id, last_accepted_press_id):
         log.info(
-            "Duplicate press %s ignored (device resent it)",
+            "Duplicate press %s (%s) ignored (device resent it)",
+            press_id,
             press.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
         )
         count = storage.get_progress_count(station_id, settings.presses_per_plant)
+        # LED again: if the first try was saved but answered 503, it never
+        # got to send_led, and the bar would stay one level behind. Same
+        # level the normal path ends with: the count now, so 0 if this press
+        # earned the plant (not the "10 of 10" of the answer below). A level
+        # is absolute, so sending it twice does no harm. Broker down: mqtt
+        # logs it and we still answer 200, like the normal path.
+        mqtt.send_led(count, settings.presses_per_plant)
         # Count 0 right after an accepted press means THIS press earned the
         # plant (the count went back to 0 after the unlock). The first
         # answer said e.g. "10 of 10", so say that again.
@@ -281,7 +296,8 @@ def post_press(press: PressIn) -> PressOut:
         # request reads it from the database, and the device's resend is then
         # answered with the right count (step 0).
         # Known gap: if this press earned a plant, the unlock is not sent
-        # (the resend sends nothing). The manual unlock (#60) covers that.
+        # (the resend only sends the LED level, never an unlock). The
+        # manual unlock (#60) covers that.
         storage.forget_progress_count(station_id)
         raise  # -> 503, the device sends the press again
     storage.set_progress_count(station_id, count)

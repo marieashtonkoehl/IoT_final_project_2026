@@ -46,24 +46,24 @@ def is_in_cooldown(
     return seconds_since_last < cooldown_seconds
 
 
-def is_resent_press(press_time: datetime, last_accepted_time: Optional[datetime]) -> bool:
+def is_resent_press(press_id: Optional[str], last_accepted_press_id: Optional[str]) -> bool:
     """True if this press is the last accepted press, sent again by the device.
 
     Why this happens: the device waits at most 5 s for an answer. If saving
     is slow, the press is stored, but the device gives up and later sends
-    the SAME press again (same timestamp, see device/station.py).
+    the SAME press again.
 
-    Why "same timestamp" is enough: two real presses can't both be accepted
-    in the same second, because the cooldown is at least 1 s.
+    The device gives every press its own id (a UUID) and keeps it when it
+    sends the press again. So same id = same press. The timestamp can't be
+    used: it has whole seconds only, and a visitor can really press twice in
+    the same second.
 
-    Compared to the whole second: InfluxDB stores times in whole seconds, so
-    "11:42:05.300Z" comes back as "11:42:05". Both times are aware UTC
-    datetimes (models.py and storage.py make sure), so time zones can't
-    make the comparison fail.
+    No id on either side (old device code, curl, or no accepted press yet)
+    = never a resend, the press goes through the normal rules.
     """
-    if last_accepted_time is None:  # no accepted press yet
+    if press_id is None or last_accepted_press_id is None:
         return False
-    return press_time.replace(microsecond=0) == last_accepted_time.replace(microsecond=0)
+    return press_id == last_accepted_press_id
 
 
 def is_daily_cap_reached(accepted_today: int, daily_cap: int) -> bool:

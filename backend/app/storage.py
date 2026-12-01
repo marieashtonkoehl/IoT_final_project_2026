@@ -15,7 +15,7 @@ so the tests check exactly what is written to InfluxDB.
 A record is a plain dict, the format the InfluxDB client understands:
     {"measurement": "presses",
      "tags": {"station_id": "deusto-ria-01", "result": "accepted"},
-     "fields": {"count": 1, "progress_count": 7, "temperature_c": 17.4, ...},
+     "fields": {"count": 1, "progress_count": 7, "press_id": "3f6c2a9e-...", ...},
      "time": datetime(2026, 11, 20, 11, 42, 5, tzinfo=timezone.utc)}
 """
 
@@ -119,10 +119,16 @@ def press_record(press: PressIn, result: str, progress_count: int) -> dict:
     values = {name: getattr(press, name) for name in PRESS_SENSOR_FIELDS}
     values["count"] = 1  # always 1, so InfluxDB can sum presses per hour/day
     values["progress_count"] = progress_count
+    fields = clean_fields(values)
+    # press_id is a FIELD, not a tag: it is different for every press, and
+    # every new tag value starts a new series (one series per press would make
+    # InfluxDB slow). Stored as text; left out if the device sent none.
+    if press.press_id is not None:
+        fields["press_id"] = str(press.press_id)
     return {
         "measurement": "presses",
         "tags": {"station_id": press.station_id, "result": result},
-        "fields": clean_fields(values),
+        "fields": fields,
         "time": press.timestamp,
     }
 
@@ -206,6 +212,11 @@ class MemoryStore:
     def last_accepted_time(self, station_id: str) -> Optional[datetime]:
         accepted = self._presses(station_id, "accepted")
         return accepted[-1]["time"] if accepted else None
+
+    def last_accepted_press_id(self, station_id: str) -> Optional[str]:
+        # Same as the Flux query: newest accepted press that HAS a press_id.
+        with_id = [r for r in self._presses(station_id, "accepted") if "press_id" in r["fields"]]
+        return with_id[-1]["fields"]["press_id"] if with_id else None
 
     def count_accepted_since(self, station_id: str, since_utc: datetime) -> int:
         return len([r for r in self._presses(station_id, "accepted") if r["time"] >= since_utc])
@@ -305,6 +316,16 @@ def last_accepted_query(bucket: str, station_id: str) -> str:
     return _newest_row_query(bucket, _presses_filter(station_id, "count", "accepted"))
 
 
+def last_accepted_press_id_query(bucket: str, station_id: str) -> str:
+    """Query: press_id of the newest accepted press of the station.
+
+    Filters on the press_id field, so presses stored without one (old
+    device code) are skipped: the answer is the newest accepted press that
+    has a press_id. Fine as long as one device doesn't mix both kinds.
+    """
+    return _newest_row_query(bucket, _presses_filter(station_id, "press_id", "accepted"))
+
+
 def count_accepted_since_query(bucket: str, station_id: str, since_utc: datetime) -> str:
     """Query: number of accepted presses of the station at or after `since_utc`."""
     return f"""
@@ -389,6 +410,10 @@ class InfluxStore:
             return None
         return rows[-1].get_time().astimezone(timezone.utc)
 
+    def last_accepted_press_id(self, station_id: str) -> Optional[str]:
+        rows = self.query(last_accepted_press_id_query(self.bucket, station_id))
+        return str(rows[-1].get_value()) if rows else None
+
     def count_accepted_since(self, station_id: str, since_utc: datetime) -> int:
         rows = self.query(count_accepted_since_query(self.bucket, station_id, since_utc))
         # No accepted press in that time = no rows at all.
@@ -451,6 +476,14 @@ def close() -> None:
 def get_last_accepted_time(station_id: str) -> Optional[datetime]:
     """Time of the last accepted press, or None if there is none yet."""
     return _store().last_accepted_time(station_id)
+
+
+def get_last_accepted_press_id(station_id: str) -> Optional[str]:
+    """press_id of the last accepted press (that had one), or None.
+
+    Used to recognise a press the device sent again (see rules.is_resent_press).
+    """
+    return _store().last_accepted_press_id(station_id)
 
 
 def count_accepted_since(station_id: str, since_utc: datetime) -> int:
