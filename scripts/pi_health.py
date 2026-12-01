@@ -74,9 +74,13 @@ def cpu_load_1m():
 
 
 def disk_used_pct():
-    """How full the SD card is (root file system), in %."""
+    """How full the SD card is (root file system), in %, like `df -h /`.
+
+    Not used / total: ext4 keeps ~5 % of the disk for root, and df counts
+    used / (used + free), so we do the same to match what the Pi shows.
+    """
     usage = shutil.disk_usage("/")
-    return usage.used / usage.total * 100
+    return usage.used / (usage.used + usage.free) * 100
 
 
 def measure():
