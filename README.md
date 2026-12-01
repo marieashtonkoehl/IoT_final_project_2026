@@ -26,7 +26,7 @@ Every press is stored together with the conditions at that moment — temperatur
 - **For visitors: no app, no account, no screen**: one button, the LED bar and a printed info panel.
 - **For operators and partners (Ayuntamiento)**: a web page with login: charts, station status, map, settings and manual locker opening.
 - **Fair use**: a cooldown between presses and a daily cap stop one person from emptying the lockers.
-- **Privacy**: no camera or microphone; the motion sensor only counts movements.
+- **Privacy**: no camera or microphone; the distance sensor only counts people walking past.
 
 ## System overview
 
@@ -73,7 +73,7 @@ Three parts:
 | Type | Component | Interface | Used for |
 |---|---|---|---|
 | Sensor | Large LED push button | Digital GPIO | Registers a pollinator sighting |
-| Sensor | PIR motion sensor | Digital GPIO | Counts passers-by (checks whether press numbers are realistic) |
+| Sensor | Ultrasonic distance sensor | Digital GPIO | Counts passers-by (checks whether press numbers are realistic) |
 | Sensor | Temperature & humidity | I2C / digital *(check model)* | Conditions at each press |
 | Sensor | Light | Analogue (HAT ADC) | Sun / shade at each press |
 | Sensor | Barometer | I2C | Air pressure → weather trend |
@@ -171,10 +171,12 @@ docker compose up -d
 
 ### 5. Start the programs so they run after a reboot
 
-- **Back end (FastAPI)** and **device script**: one systemd service each. Unit files go in `deploy/` *(not added yet)*. Copy them to `/etc/systemd/system/`, then `sudo systemctl enable --now <service>`.
-- **Pi status script**: one crontab line (`crontab -e`) that runs the script in `scripts/` every 5 minutes with the project's `.venv` Python.
+- **Back end (FastAPI)** and **device script**: one systemd service each, `deploy/pollinator-backend.service` and `deploy/pollinator-device.service`. Copy them to `/etc/systemd/system/`, then `sudo systemctl enable --now <service>`.
+- **InfluxDB and Mosquitto**: restarted by Docker (`restart: unless-stopped`).
+- **Pi status script** *(#38)*: one crontab line (`crontab -e`) that runs the script in `scripts/` every 5 minutes with the project's `.venv` Python.
+- **Logs**: `logs/backend.log`, `logs/device.log` in the repo root (rotated at 1 MB), and `journalctl -u <service>`.
 
-Details → [deploy/README.md](deploy/README.md).
+Step by step, with a reboot test → [deploy/README.md → Start everything after reboot](deploy/README.md#start-everything-after-reboot-issue-37).
 
 ### 6. Open it
 

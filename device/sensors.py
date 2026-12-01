@@ -9,8 +9,11 @@ or raises an exception if the sensor does not answer. station.py turns a
 failed read into `null` (never 0).
 """
 
+import math
 import struct
 import time
+
+from smbus2 import i2c_msg
 
 # Pins and addresses (see docs/wiring.md)
 BTN_LED_PIN = 5        # D5: LED inside the button
@@ -125,9 +128,111 @@ class BME280:
         return temp, hpa, hum
 
 
-# SGP30: TVOC + eCO2 (I2C 0x58)
+# SGP30: TVOC + eCO2 (I2C 0x58), from device/tests/test_sgp30.py (#30)
 
-# TODO(#30): add the SGP30 driver here once it has its own test in
-#   device/tests/. station.py already has the background thread that reads it
-#   every 1 s and skips the first ~15 s (warm-up); it only needs a function
-#   read_sgp30(bus) -> (tvoc_ppb, eco2_ppm).
+SGP30_ADDR = 0x58
+SGP30_IAQ_INIT = (0x20, 0x03)        # start the air-quality algorithm
+SGP30_MEASURE_IAQ = (0x20, 0x08)     # one measurement: eCO2 + TVOC
+
+
+def _crc8(data):
+    """CRC from the SGP30 datasheet: polynomial 0x31, start value 0xFF."""
+    crc = 0xFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x31) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+    return crc
+
+
+def _sgp30_command(bus, cmd, wait_s, words=0):
+    """Send a 2-byte command, wait, read `words` 16-bit values (each with CRC).
+
+    Raises OSError if the sensor does not answer, ValueError on a CRC error.
+    """
+    bus.i2c_rdwr(i2c_msg.write(SGP30_ADDR, list(cmd)))
+    time.sleep(wait_s)
+    if words == 0:
+        return []
+    msg = i2c_msg.read(SGP30_ADDR, words * 3)
+    bus.i2c_rdwr(msg)
+    raw = list(msg)
+    values = []
+    for i in range(0, len(raw), 3):
+        high, low, crc = raw[i], raw[i + 1], raw[i + 2]
+        if _crc8([high, low]) != crc:
+            raise ValueError("SGP30 CRC error")
+        values.append((high << 8) | low)
+    return values
+
+
+def init_sgp30(bus):
+    """Start the SGP30 measurement. After this, call read_sgp30() every 1 s."""
+    _sgp30_command(bus, SGP30_IAQ_INIT, 0.01)
+
+
+def read_sgp30(bus):
+    """One SGP30 measurement. Returns (tvoc_ppb, eco2_ppm).
+
+    The first ~15 readings after init_sgp30() are fixed warm-up values
+    (0 ppb / 400 ppm); station.py discards them.
+    """
+    eco2_ppm, tvoc_ppb = _sgp30_command(bus, SGP30_MEASURE_IAQ, 0.012, words=2)
+    return tvoc_ppb, eco2_ppm
+
+
+# LED bar: Grove LED Bar v2.0 (MY9221), from device/tests/test_button_ledbar.py (#28)
+
+BAR_DATA_PIN = 18      # D18: data
+BAR_CLK_PIN = 19       # D18 second pin: clock
+BAR_SEGMENTS = 10
+
+
+class LedBar:
+    """Grove LED Bar v2.0 driver. Only ONE thread may call show()."""
+
+    def __init__(self, gpio_class):
+        # gpio_class = grove.gpio.GPIO (passed in, so this file needs no grove import)
+        self.data = gpio_class(BAR_DATA_PIN, gpio_class.OUT)
+        self.clk = gpio_class(BAR_CLK_PIN, gpio_class.OUT)
+        self._clk_state = 0
+        self.show(0)
+
+    def _send16(self, value):
+        """Send 16 bits; the chip reads one bit on every clock edge."""
+        for _ in range(16):
+            self.data.write(1 if value & 0x8000 else 0)
+            self._clk_state ^= 1
+            self.clk.write(self._clk_state)
+            value <<= 1
+
+    def _latch(self):
+        """Tell the chip to show the data it just received."""
+        self.data.write(0)
+        time.sleep(0.0005)
+        for _ in range(4):
+            self.data.write(1)
+            self.data.write(0)
+
+    def show(self, segments):
+        """Light the first `segments` LEDs (0..10)."""
+        segments = max(0, min(BAR_SEGMENTS, segments))
+        self._send16(0x0000)                       # command word
+        for i in range(BAR_SEGMENTS):
+            self._send16(0xFF if i < segments else 0x00)
+        self._send16(0x0000)                       # 2 unused channels
+        self._send16(0x0000)
+        self._latch()
+
+
+def segments_for(level, maximum):
+    """How many of the 10 LEDs to light for `level` of `maximum`.
+
+    7 of 10 -> 7, 3 of 5 -> 6. The bar is only full when level == maximum,
+    and the first press always lights at least one LED (e.g. 1 of 20 -> 1).
+    """
+    if maximum <= 0 or level <= 0:
+        return 0
+    if level >= maximum:
+        return BAR_SEGMENTS
+    return min(BAR_SEGMENTS - 1, math.ceil(level * BAR_SEGMENTS / maximum))

@@ -1,7 +1,7 @@
 """Pollinator Station device script (#26).
 
 Runs on the Raspberry Pi all the time (systemd service, see
-device/pollinator-device.service). It:
+deploy/pollinator-device.service). It:
 
 - sends every button press to the back end: POST /presses with all current
   sensor values. The timestamp is taken at the moment of the press.
@@ -9,11 +9,14 @@ device/pollinator-device.service). It:
   (READ_INTERVAL_*_SECONDS in .env). A reading only contains the sensors
   that are due at that moment.
 - reads the SGP30 every 1 s in the background and ignores the first ~15 s
-  (warm-up). The driver itself comes with #30.
+  (warm-up).
 - ignores the PIR for the first 60 s after start (warm-up: a freshly powered
   PIR can trigger falsely while it settles).
 - publishes the station status on MQTT pollinator/<station_id>/status
   (retained), with a last will that says online = false.
+- night mode (#57): when the light sensor stays below NIGHT_LIGHT_PCT, the
+  LED bar and the button LED stay off and presses are ignored (not sent).
+  Timed readings go on as usual.
 
 The device script does NOT decide anything about cooldown, daily cap or
 plants: the back end does (backend/app/rules.py) and later sends commands
@@ -27,12 +30,14 @@ Start by hand (from the repo folder, venv on):  python device/station.py
 import json
 import logging
 import os
+import queue
 import signal
 import sys
 import threading
 import time
 from collections import deque
 from datetime import datetime, timezone
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import paho.mqtt.client as mqtt
@@ -71,6 +76,11 @@ INTERVALS = {
     "pir_count": env_int("READ_INTERVAL_PIR_COUNT_SECONDS", 600),
 }
 
+# Night mode (#57): below this light value (light_pct, %) it is night. LEDs off,
+# presses ignored. Empty = 10 (same "dark" limit as backend/app/conditions.py).
+# 0 = night mode off (e.g. for a demo in a dark room).
+NIGHT_LIGHT_PCT = int(os.getenv("NIGHT_LIGHT_PCT", "").strip() or 10)
+
 # Sensors sent with every button press (PIR is added separately)
 PRESS_GROUPS = {"temp_humidity", "light", "pressure", "soil_moisture", "sgp30"}
 
@@ -85,12 +95,34 @@ BUFFER_MAX = 1000        # messages kept while the back end is down
 DEBOUNCE = 0.05          # seconds: button changes closer together are contact bounce
 
 STATUS_TOPIC = f"pollinator/{STATION_ID}/status"
+CMD_LED_TOPIC = f"pollinator/{STATION_ID}/cmd/led"
+MQTT_CLIENT_ID = "pollinator-device"   # docs/data-model.md (MQTT section)
 
+FULL_HOLD = 3.0          # seconds the full bar is shown when a plant is earned
+REJECT_BLINK_MAX_AGE = 10  # s: only blink for a rejected press that just happened
+
+NIGHT_CHECK_EVERY = 10   # seconds between two light checks for the night mode
+NIGHT_CONFIRM = 3        # checks in a row needed to switch (a shadow doesn't switch it)
+NIGHT_HYSTERESIS = 5     # % above NIGHT_LIGHT_PCT needed to switch back to day
+
+# Checked here, after NIGHT_HYSTERESIS is known: above 95 the station could
+# never switch back to day, below 0 makes no sense.
+if not 0 <= NIGHT_LIGHT_PCT <= 100 - NIGHT_HYSTERESIS:
+    sys.exit(f"NIGHT_LIGHT_PCT={NIGHT_LIGHT_PCT} in .env is not valid: "
+             f"use 0 (night mode off) to {100 - NIGHT_HYSTERESIS}.")
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)-7s %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+
+# Also write the log to <LOG_DIR>/device.log (#37).
+LOG_DIR = REPO_ROOT / (os.getenv("LOG_DIR", "").strip() or "logs")
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+_file_log = RotatingFileHandler(LOG_DIR / "device.log", maxBytes=1_000_000,
+                                backupCount=5, encoding="utf-8")
+_file_log.setFormatter(logging.root.handlers[0].formatter)   # same format as the console
+logging.getLogger().addHandler(_file_log)
 log = logging.getLogger("station")
 
 
@@ -139,6 +171,7 @@ class Hardware:
         self.bme = None
         if self.bus:
             self.bme = self._try_open("BME280 (0x76/0x77)", lambda: sensors.BME280(self.bus))
+        self.bar = self._try_open("LED bar (D18)", lambda: sensors.LedBar(GPIO))           
 
     @staticmethod
     def _try_open(name, make):
@@ -162,7 +195,7 @@ class Hardware:
 class Sgp30Reader:
     """Reads the SGP30 every 1 s and keeps the latest value.
 
-    Until #30 adds sensors.read_sgp30(), the thread does not start and
+    If the SGP30 does not answer at start, the thread does not start and
     tvoc_ppb / eco2_ppm are sent as null.
     """
 
@@ -173,12 +206,18 @@ class Sgp30Reader:
         self.available = False             # True once the SGP30 thread runs
 
     def start(self):
-        read_fn = getattr(sensors, "read_sgp30", None)
-        if read_fn is None or self.hw.bus is None:
-            log.info("SGP30 not added yet (#30): no timed SGP30 readings, presses send null.")
+        if self.hw.bus is None:
+            log.warning("  FAIL  SGP30 (0x58): no I2C bus. tvoc_ppb / eco2_ppm are sent as null.")
             return
+        try:
+            with self.hw.i2c_lock:
+                sensors.init_sgp30(self.hw.bus)
+        except Exception as err:   # missing, unplugged...
+            log.warning("  FAIL  SGP30 (0x58): %s. tvoc_ppb / eco2_ppm are sent as null.", err)
+            return
+        log.info("  OK    SGP30 (0x58), warm-up %d s", SGP30_WARMUP)
         self.available = True
-        threading.Thread(target=self._run, args=(read_fn,), daemon=True).start()
+        threading.Thread(target=self._run, args=(sensors.read_sgp30,), daemon=True).start()
 
     def latest(self):
         with self._lock:
@@ -187,9 +226,16 @@ class Sgp30Reader:
     def _run(self, read_fn):
         started = time.monotonic()
         next_read = started
+        needs_init = False      # True after the sensor stopped answering
         while True:
             try:
                 with self.hw.i2c_lock:
+                    if needs_init:
+                        # After a power loss the SGP30 needs IAQ_INIT again
+                        # (Sensirion: init after every power-up), then warm-up again.
+                        sensors.init_sgp30(self.hw.bus)
+                        started = time.monotonic()
+                        needs_init = False
                     tvoc, eco2 = read_fn(self.hw.bus)
                 sensor_ok("SGP30")
                 if time.monotonic() - started >= SGP30_WARMUP:
@@ -197,6 +243,8 @@ class Sgp30Reader:
                         self._latest = (int(tvoc), int(eco2))
             except Exception as err:
                 sensor_failed("SGP30", err)
+                if isinstance(err, OSError):    # no answer: maybe power loss -> init again
+                    needs_init = True           # (not on a single CRC glitch)
                 with self._lock:
                     self._latest = (None, None)
             next_read += SGP30_READ_EVERY
@@ -262,11 +310,12 @@ class ApiSender:
     later (with their original timestamp). The buffer is lost on restart.
     """
 
-    def __init__(self):
+    def __init__(self, on_rejected=None):
         self.buffer = deque()
         self.cond = threading.Condition()
         self.session = requests.Session()
         self.offline = False
+        self.on_rejected = on_rejected   # called when a fresh press is rejected (#28)
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
@@ -296,6 +345,18 @@ class ApiSender:
             with self.cond:
                 if self.buffer and self.buffer[0] is item:
                     self.buffer.popleft()
+
+    def _rejected(self, timestamp):
+        """Blink the LED bar for a rejected press, but only if it just happened.
+
+        A press that waited in the offline buffer for minutes should not make
+        the bar blink now, when the visitor has long gone.
+        """
+        if self.on_rejected is None:
+            return
+        pressed = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if (datetime.now(timezone.utc) - pressed).total_seconds() <= REJECT_BLINK_MAX_AGE:
+            self.on_rejected()
 
     def _post(self, path, body):
         """True = done (sent or rejected for good), False = try again later."""
@@ -328,14 +389,165 @@ class ApiSender:
         if path == "/presses":
             try:
                 answer = response.json()
-                log.info("Press %s -> %s, count %s/%s", body["timestamp"], answer["result"],
+                result = answer["result"]
+                log.info("Press %s -> %s, count %s/%s", body["timestamp"], result,
                          answer["count"], answer["presses_per_plant"])
             except (ValueError, KeyError) as err:
                 log.warning("Press %s sent, but the answer looked wrong (%s)", body["timestamp"], err)
+                return True
+            if result != "accepted":
+                self._rejected(body["timestamp"])
         else:
             fields = [k for k in body if k not in ("station_id", "timestamp")]
             log.info("Reading sent: %s", ", ".join(fields))
         return True
+
+# LED bar (#28)
+
+class LedBarController:
+    """Shows the progress toward the next plant on the LED bar.
+
+    The MQTT thread (cmd/led) and the sending thread (rejected press) only put
+    events into a queue. One worker thread is the only one that writes to the
+    bar, so two threads never send bits to the chip at the same time.
+    """
+
+    def __init__(self, bar):
+        self.bar = bar               # sensors.LedBar, or None if it did not open
+        self.events = queue.Queue()
+        self.level = 0
+        self.maximum = 10
+        self._thread = None
+        self._blink_waiting = threading.Event()   # a blink is already in the queue
+        self.night = False           # night mode (#57): bar stays off
+
+    def start(self):
+        if self.bar is None:
+            log.warning("LED bar not available: LED commands are received but not shown.")
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def set_level(self, level, maximum):
+        """New level from the back end (cmd/led)."""
+        if self.bar is None:      # no bar = no worker thread reading the queue
+            return
+        self.events.put(("level", level, maximum))
+
+    def blink_rejected(self):
+        """A press was rejected (cooldown / daily cap): blink, level stays the same.
+
+        If a blink is already waiting, don't queue another one: a visitor
+        pressing 10 times in a row should get a short blink, not 6 s of blinking.
+        """
+        if self.bar is None or self._blink_waiting.is_set():
+            return
+        self._blink_waiting.set()
+        self.events.put(("reject",))
+
+    def set_night(self, night):
+        """Night mode on / off (#57). At night the bar stays off; the level
+        from the back end is still remembered and shown again in the morning."""
+        if self.bar is None:
+            return
+        self.events.put(("night", night))
+
+    def stop(self):
+        if self._thread is None:
+            return
+        self.events.put(("stop",))
+        self._thread.join(timeout=FULL_HOLD + 2)
+
+    def _run(self):
+        while True:
+            event = self.events.get()
+            try:
+                if event[0] == "stop":
+                    self.bar.show(0)
+                    return
+                if event[0] == "night":
+                    self.night = event[1]
+                    self.bar.show(0 if self.night else self._current())
+                elif event[0] == "level":
+                    _, self.level, self.maximum = event
+                    if self.night:
+                        pass                # remembered, shown again in the morning
+                    elif self.maximum > 0 and self.level >= self.maximum:
+                        self._plant_earned()
+                    else:
+                        self.bar.show(sensors.segments_for(self.level, self.maximum))
+                elif event[0] == "reject":
+                    self._blink_waiting.clear()
+                    if not self.night:
+                        self._blink()
+            except Exception:
+                log.exception("LED bar error, ignored")
+
+    def _current(self):
+        return sensors.segments_for(self.level, self.maximum)
+
+    def _plant_earned(self):
+        """Full bar, blinking, held for FULL_HOLD seconds.
+
+        The back end sends "level = max" and right after it "level = 0". The 0
+        waits in the queue meanwhile, so visitors really see the full bar.
+        """
+        log.info("Plant earned: showing the full LED bar for %.0f s", FULL_HOLD)
+        end = time.monotonic() + FULL_HOLD
+        while time.monotonic() < end:
+            self.bar.show(sensors.BAR_SEGMENTS)
+            time.sleep(0.3)
+            self.bar.show(0)
+            time.sleep(0.2)
+        self.bar.show(sensors.BAR_SEGMENTS)
+
+    def _blink(self):
+        """Blink the whole bar twice (all off / all on), then show the current level again."""
+        for _ in range(2):
+            self.bar.show(0)
+            time.sleep(0.15)
+            self.bar.show(sensors.BAR_SEGMENTS)
+            time.sleep(0.15)
+        self.bar.show(self._current())
+
+# Night mode (#57)
+
+class NightMode:
+    """Decides day / night from the light sensor.
+
+    Switches only after NIGHT_CONFIRM checks in a row agree, so a shadow or a
+    car's headlights don't switch it. Back to day only above
+    NIGHT_LIGHT_PCT + NIGHT_HYSTERESIS, so it doesn't flicker at dusk.
+    The first valid value decides right away (no waiting after a start).
+    A failed light sensor (None) keeps the current mode.
+    """
+
+    def __init__(self, threshold):
+        self.threshold = threshold
+        self.night = None        # unknown until the first light value
+        self._streak = 0         # checks in a row that want the other mode
+
+    @property
+    def is_night(self):
+        return self.night is True
+
+    def update(self, light_pct):
+        """One light value. Returns True / False when the mode changes, else None."""
+        if light_pct is None:
+            return None
+        if self.night is None:
+            self.night = light_pct < self.threshold
+            return self.night
+        if self.night:
+            wants_other = light_pct >= self.threshold + NIGHT_HYSTERESIS
+        else:
+            wants_other = light_pct < self.threshold
+        self._streak = self._streak + 1 if wants_other else 0
+        if self._streak < NIGHT_CONFIRM:
+            return None
+        self._streak = 0
+        self.night = not self.night
+        return self.night
 
 
 # Station status (MQTT)
@@ -343,17 +555,20 @@ class ApiSender:
 class StatusPublisher:
     """Publishes the station status (retained) and sets the last will."""
 
-    def __init__(self):
+    def __init__(self, on_led=None):
         self.locker = "locked"   # TODO(#41): set from the servo state
         self.stopping = False    # True while we disconnect on purpose
+        self.on_led = on_led     # called with (level, maximum) for each new cmd/led
+        self._seen_ids = deque(maxlen=100)   # QoS 1 can deliver a command twice
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
-                                  client_id=f"device-{STATION_ID}")
+                                  client_id=MQTT_CLIENT_ID)
         # Sent by the broker if the script disappears without saying goodbye
         self.client.will_set(STATUS_TOPIC,
                              json.dumps({"station_id": STATION_ID, "online": False}),
                              qos=0, retain=True)
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
+        self.client.on_message = self._on_message
 
     def start(self):
         # connect_async + loop_start: the script keeps running if the broker is
@@ -366,11 +581,44 @@ class StatusPublisher:
             log.warning("MQTT connect failed: %s", reason_code)
             return
         log.info("MQTT connected to %s:%d", BROKER_HOST, BROKER_PORT)
-        self.publish(online=True)          # also after every reconnect
+        # Subscribe BEFORE saying "online": the back end answers "online: true"
+        # with the current LED level, and we must already be listening.
+        # (Also after every reconnect: the broker forgets subscriptions.)
+        client.subscribe(CMD_LED_TOPIC, qos=1)
+        self.publish(online=True)
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
         if not self.stopping:
             log.warning("MQTT disconnected (%s), reconnecting...", reason_code)
+
+    def _on_message(self, client, userdata, message):
+        # Runs in paho's thread: never let an error escape, or no more messages arrive.
+        try:
+            if message.topic == CMD_LED_TOPIC:
+                self._handle_led(message.payload)
+        except Exception:
+            log.exception("Error while handling MQTT message on %s, ignored", message.topic)
+
+    def _handle_led(self, payload):
+        """cmd/led: {"command_id", "timestamp", "level", "max"} (docs/data-model.md)."""
+        try:
+            command = json.loads(payload)
+            command_id = command["command_id"]
+            level = int(command["level"])
+            maximum = int(command["max"])
+        except (ValueError, KeyError, TypeError) as err:
+            log.warning("Ignored bad cmd/led message (%s): %r", err, payload[:200])
+            return
+        if level < 0 or maximum <= 0 or level > maximum:
+            log.warning("Ignored cmd/led with level %d of %d", level, maximum)
+            return
+        if command_id in self._seen_ids:
+            log.info("cmd/led %s already handled, ignored", command_id)
+            return
+        self._seen_ids.append(command_id)
+        log.info("LED command: level %d of %d", level, maximum)
+        if self.on_led:
+            self.on_led(level, maximum)
 
     def publish(self, online):
         message = {"station_id": STATION_ID, "timestamp": utc_now_iso(),
@@ -396,14 +644,16 @@ def main():
     log.info("Intervals (s): %s", INTERVALS)
 
     hw = Hardware()
-    sender = ApiSender()
+    led = LedBarController(hw.bar)
+    led.start()
+    sender = ApiSender(on_rejected=led.blink_rejected)
     sender.start()
-    status = StatusPublisher()
+    status = StatusPublisher(on_led=led.set_level)
     status.start()
     sgp = Sgp30Reader(hw)
     sgp.start()
     if not sgp.available:
-        INTERVALS.pop("sgp30")          # nothing to send until #30
+        INTERVALS.pop("sgp30")          # SGP30 missing: no timed SGP30 readings
     # TODO(#41): move the latch to "locked" here (docs/architecture.md: device script start)
 
     # systemd stops the service with SIGTERM: exit cleanly (finally block below)
@@ -429,6 +679,13 @@ def main():
     last_btn_change = 0.0           # time of the last accepted button change (debounce)
     last_pir = 0
 
+    night = NightMode(NIGHT_LIGHT_PCT)
+    next_night_check = now
+    if NIGHT_LIGHT_PCT <= 0:
+        log.info("Night mode off (NIGHT_LIGHT_PCT=0).")
+    elif hw.adc is None:
+        log.warning("Night mode off: no light sensor (HAT ADC missing).")
+
     log.info("Running. Ctrl+C to stop.")
     try:
         while True:
@@ -442,7 +699,9 @@ def main():
                 if state != last_btn and now - last_btn_change >= DEBOUNCE:
                     last_btn_change = now
                     last_btn = state
-                    if state == sensors.PRESSED:
+                    if state == sensors.PRESSED and night.is_night:
+                        log.info("Button pressed at night: ignored (#57)")
+                    elif state == sensors.PRESSED:
                         timestamp = utc_now_iso()      # moment of the press
                         if hw.btn_led:
                             hw.btn_led.write(1)
@@ -456,6 +715,21 @@ def main():
                     elif hw.btn_led:
                         hw.btn_led.write(0)
 
+            # Night mode (#57): check the light every NIGHT_CHECK_EVERY s
+            if NIGHT_LIGHT_PCT > 0 and hw.adc and now >= next_night_check:
+                next_night_check = now + NIGHT_CHECK_EVERY
+                light = read_adc_value(hw, sensors.read_light_pct, "light sensor")
+                changed = night.update(light)
+                if changed is True:
+                    log.info("Night (light %s %% < %d %%): LEDs off, presses are ignored.",
+                             light, NIGHT_LIGHT_PCT)
+                    led.set_night(True)
+                    if hw.btn_led:
+                        hw.btn_led.write(0)
+                elif changed is False:
+                    log.info("Day (light %s %%): LEDs on, presses count.", light)
+                    led.set_night(False)
+                    
             # PIR: count rising edges (only after the warm-up)
             if hw.pir:
                 if not pir_ready and now >= pir_ready_at:
@@ -492,6 +766,7 @@ def main():
         log.info("Stopping (Ctrl+C)...")
     finally:
         status.stop()
+        led.stop()
         hw.close()
         waiting = len(sender.buffer)
         if waiting:
