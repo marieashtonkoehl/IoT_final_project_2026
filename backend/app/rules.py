@@ -46,6 +46,26 @@ def is_in_cooldown(
     return seconds_since_last < cooldown_seconds
 
 
+def is_resent_press(press_id: Optional[str], last_accepted_press_id: Optional[str]) -> bool:
+    """True if this press is the last accepted press, sent again by the device.
+
+    Why this happens: the device waits at most 5 s for an answer. If saving
+    is slow, the press is stored, but the device gives up and later sends
+    the SAME press again.
+
+    The device gives every press its own id (a UUID) and keeps it when it
+    sends the press again. So same id = same press. The timestamp can't be
+    used: it has whole seconds only, and a visitor can really press twice in
+    the same second.
+
+    No id on either side (old device code, curl, or no accepted press yet)
+    = never a resend, the press goes through the normal rules.
+    """
+    if press_id is None or last_accepted_press_id is None:
+        return False
+    return press_id == last_accepted_press_id
+
+
 def is_daily_cap_reached(accepted_today: int, daily_cap: int) -> bool:
     """True if today's accepted presses already reached the cap."""
     return accepted_today >= daily_cap

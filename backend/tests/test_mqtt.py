@@ -404,3 +404,90 @@ def test_app_starts_with_broker_down(monkeypatch):
                                                   broker_port=9))
     with TestClient(app) as client:
         assert client.get("/health").json() == {"status": "ok"}
+
+
+
+# Duplicate presses (issue #81): a resend sends the LED level again, never an unlock
+
+ID_A = "3f6c2a9e-8b1d-4e7a-9c55-0d2b7e41a6f3"
+ID_B = "9b2e7d14-5c3a-4f08-a1e6-7d9c0b3f52aa"
+ID_C = "c41f0e6b-2d7a-4b95-8e13-f6a2d90c7b11"
+
+
+def test_duplicate_sends_the_led_level_again(client, broker):
+    client.post("/presses", json=make_press("2026-11-20T11:00:00Z", ID_A))
+    client.post("/presses", json=make_press("2026-11-20T11:00:00Z", ID_A))  # resent
+
+    commands = broker.commands()
+    assert [c[0] for c in commands] == ["led", "led"]
+    assert commands[1][1]["level"] == 1  # same level as the first time
+    assert commands[1][1]["max"] == 3
+
+
+def test_duplicate_of_plant_press_sends_led_zero_and_no_second_unlock(client, broker):
+    for second, press_id in [("00", ID_A), ("20", ID_B), ("40", ID_C)]:
+        client.post("/presses", json=make_press(f"2026-11-20T11:00:{second}Z", press_id))
+    response = client.post("/presses", json=make_press("2026-11-20T11:00:40Z", ID_C))  # resent
+
+    assert response.json()["count"] == 3  # the answer still says 3 of 3 ...
+    commands = broker.commands()
+    names = [c[0] for c in commands]
+    assert names == ["led", "led", "led", "unlock", "led", "led"]
+    assert names.count("unlock") == 1
+    # ... but the LED gets the level the normal path ended with: 0 (plant earned).
+    assert commands[-2][1]["level"] == 0  # normal path
+    assert commands[-1][1]["level"] == 0  # resend
+
+
+def test_resend_after_503_sends_the_missing_led_level(client, broker, store):
+    # First try saved but answered 503: it never reached send_led. The
+    # resend sends the level, so the LED bar is not one step behind.
+    client.post("/presses", json=make_press("2026-11-20T11:00:00Z", ID_A))  # level 1
+    store.write = _write_then_time_out(store)
+
+    assert client.post("/presses", json=make_press("2026-11-20T11:00:20Z", ID_B)).status_code == 503
+    assert [c[1]["level"] for c in broker.commands()] == [1]  # nothing sent for the 503
+
+    resend = client.post("/presses", json=make_press("2026-11-20T11:00:20Z", ID_B))
+    assert resend.json()["count"] == 2
+    assert [c[1]["level"] for c in broker.commands()] == [1, 2]
+
+
+def test_resend_of_plant_press_after_503_sends_led_zero_but_no_unlock(client, broker, store):
+    client.post("/presses", json=make_press("2026-11-20T11:00:00Z", ID_A))
+    client.post("/presses", json=make_press("2026-11-20T11:00:20Z", ID_B))
+    store.write = _write_then_time_out(store)
+
+    assert client.post("/presses", json=make_press("2026-11-20T11:00:40Z", ID_C)).status_code == 503
+    resend = client.post("/presses", json=make_press("2026-11-20T11:00:40Z", ID_C))
+
+    assert resend.json()["count"] == 3
+    commands = broker.commands()
+    assert [c[0] for c in commands] == ["led", "led", "led"]  # never an unlock
+    assert commands[-1][1]["level"] == 0
+
+
+def test_duplicate_with_broker_down_still_answers(client, broker, store, caplog):
+    client.post("/presses", json=make_press("2026-11-20T11:00:00Z", ID_A))
+    broker.connected = False
+    with caplog.at_level(logging.WARNING):
+        response = client.post("/presses", json=make_press("2026-11-20T11:00:00Z", ID_A))
+
+    assert response.status_code == 200
+    assert response.json() == {"result": "accepted", "count": 1, "presses_per_plant": 3}
+    assert "command cmd/led not sent: broker not connected" in caplog.text
+    assert len(stored(store, "presses")) == 1
+
+
+def _write_then_time_out(store):
+    """A write that saves the records but then fails, once (InfluxDB too slow)."""
+    original = store.write
+    state = {"failed": False}
+
+    def write(records):
+        original(records)
+        if not state["failed"]:
+            state["failed"] = True
+            raise storage.StorageUnavailable("Database not available (timeout)")
+
+    return write
