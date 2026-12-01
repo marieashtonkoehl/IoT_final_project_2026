@@ -87,7 +87,7 @@
   .card.wide { padding: 16px; }
   .card-title { font-size: .92rem; font-weight: 600; display: flex; align-items: center; gap: 8px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
-  .gauge-box { height: 150px; }
+  .gauge-box { height: 150px; overflow: hidden; }
   .chart-box { height: 230px; }
   .chart-box.tall { height: 260px; }
   .nodata { display: none; text-align: center; color: var(--muted); padding: 70px 0; font-size: .9rem; }
@@ -194,7 +194,11 @@ function initContainers() {
   }
   pressesChart = echarts.init($("presses-chart"));
   buildLeds(TARGET);
-  window.addEventListener("resize", () => [...Object.values(gaugeCharts), ...Object.values(condCharts), pressesChart].forEach(c => c.resize()));
+  const resizeAll = () => [...Object.values(gaugeCharts), ...Object.values(condCharts), pressesChart].forEach(c => c.resize());
+  window.addEventListener("resize", resizeAll);
+  // The cards were added one by one, so the first charts were sized while the
+  // grid had fewer cards (too wide). Resize all once the final layout is drawn.
+  requestAnimationFrame(resizeAll);
 }
 
 // ---- status ----
