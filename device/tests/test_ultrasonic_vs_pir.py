@@ -6,7 +6,7 @@ you can walk past and see which sensor counts what.
 
 - Ultrasonic: measures the distance every 60 ms. A "person" is counted when
   something is closer than DETECT_CM for 2 readings in a row; the next person
-  can only be counted after 5 "far" readings (so one person is not counted twice).
+  can only be counted after 10 "far" readings (so one person is not counted twice).
 - PIR: every change from 0 to 1 is counted (like device/station.py).
 
 Run on the Pi, from the repo folder, venv on:
@@ -33,7 +33,7 @@ LEAVE_READINGS = 10          # "far" readings in a row (~0.6 s) before the next 
 STATUS_EVERY = 1.0           # s between status lines
 
 ECHO_START_TIMEOUT = 0.002   # s: echo must start within 2 ms after the trigger
-ECHO_MAX = 0.025             # s: echo longer than this = nothing in range (~4 m)
+ECHO_MAX = 0.025             # s: echo longer than this = nothing in range (~430 cm; the sensor measures 3–350 cm)
 
 
 def measure_cm(sig):
