@@ -9,7 +9,7 @@ Setup files and instructions for running the station **on the Raspberry Pi**. Ev
 | `data/` | Created on the Pi. Database and broker data + logs. Ignored by git |
 | `pollinator-backend.service` | systemd unit for the back end (FastAPI, `python -m app`): starts at boot, restarts on crash. See [Start everything after reboot](#start-everything-after-reboot-issue-37) |
 | `pollinator-device.service` | systemd unit for the device script (`device/station.py`): starts at boot after the clock is synced, restarts on crash |
-| crontab line *(added by #38)* | Runs the Pi status script in `scripts/` every 5 min with the project's `.venv` Python. See [Pi status script](#pi-status-script-cron-38) |
+| crontab line | Runs `scripts/pi_health.py` every 5 min with the project's `.venv` Python. See [Pi status script](#pi-status-script-cron-38) |
 
 Secrets (token, passwords) come only from `.env` in the repo root (template: `.env.example`), never from files in this folder.
 
@@ -272,7 +272,7 @@ Both programs write their log to the console (→ systemd journal) and to a file
 |---|---|
 | `logs/backend.log` | back end, incl. uvicorn's start-up and access lines |
 | `logs/device.log` | device script |
-| `logs/pi_status.log` | Pi status script (#38) |
+| `logs/pi_health.log` | Pi status script (`scripts/pi_health.py`, #38) |
 
 `logs/` is in the repo root (change it with `LOG_DIR` in `.env`), and is ignored by git. Each file is **rotated**: at 1 MB it is renamed to `.log.1` (up to `.log.5`) and the oldest is deleted, so the logs never take more than ~6 MB each and the SD card can't fill up.
 
@@ -320,14 +320,37 @@ Then press the button once: `logs/device.log` shows `Press … -> accepted` (or 
 
 ## Pi status script (cron, #38)
 
-*Added by #38: the script does not exist yet. This is only the plan.*
+`scripts/pi_health.py` measures the CPU temperature, the load (1 min) and the disk usage, sends one message to MQTT `pollinator/<station_id>/pi_health` and exits. cron runs it every 5 minutes. The back end stores it in InfluxDB (measurement `pi_status`).
 
-Planned crontab line (`crontab -e` as user `haem`; the script name is set in #38):
+### 1. Test it by hand
+
+```bash
+cd ~/IoT_final_project_2026
+source .venv/bin/activate
+python scripts/pi_health.py --print   # only measure and print, send nothing
+python scripts/pi_health.py           # measure and send
+```
+
+Expected: `... INFO    sent {"station_id": "deusto-ria-01", ..., "cpu_temp_c": 51.8, ...}`. To watch the message arrive: `docker exec mosquitto mosquitto_sub -t 'pollinator/+/pi_health' -v`.
+
+### 2. Add the crontab line
+
+`crontab -e` as user `haem` (the first time it asks for an editor: choose nano). Add at the bottom:
 
 ```cron
-*/5 * * * * cd /home/haem/IoT_final_project_2026 && .venv/bin/python scripts/pi_status.py > /dev/null 2>&1
+*/5 * * * * cd /home/haem/IoT_final_project_2026 && .venv/bin/python scripts/pi_health.py > /dev/null 2>&1
 ```
 
 - `*/5 * * * *` = every 5 minutes. cron starts at boot by itself, so nothing else is needed after a reboot.
-- `> /dev/null 2>&1` throws away the console output: cron never rotates output files, so `>> file.log` would grow forever on the SD card.
-- Note for #38: the script writes its own rotating log to `<LOG_DIR>/pi_status.log`, same setup as the back end and device (`RotatingFileHandler`, 1 MB, 5 backups).
+- `> /dev/null 2>&1` throws away the console output: cron never rotates output files, so `>> file.log` would grow forever on the SD card. The script writes its own rotating log instead: `logs/pi_health.log` (1 MB, 5 old files), same setup as the back end and device.
+
+### 3. Check
+
+```bash
+crontab -l                                              # the line is there
+tail -n 5 ~/IoT_final_project_2026/logs/pi_health.log   # after 5–10 min: a new "sent" line every 5 min
+```
+
+`ERROR not sent ...` → the broker isn't running (`docker compose -f deploy/compose.yaml ps`). Right after a boot one such line can appear while Docker is still starting.
+
+To pause it (e.g. while testing a branch without the script): `crontab -e` and put `#` in front of the line.

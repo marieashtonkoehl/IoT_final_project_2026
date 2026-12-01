@@ -173,7 +173,7 @@ docker compose up -d
 
 - **Back end (FastAPI)** and **device script**: one systemd service each, `deploy/pollinator-backend.service` and `deploy/pollinator-device.service`. Copy them to `/etc/systemd/system/`, then `sudo systemctl enable --now <service>`.
 - **InfluxDB and Mosquitto**: restarted by Docker (`restart: unless-stopped`).
-- **Pi status script** *(#38)*: one crontab line (`crontab -e`) that runs the script in `scripts/` every 5 minutes with the project's `.venv` Python.
+- **Pi status script** *(#38)*: one crontab line (`crontab -e`) that runs `scripts/pi_health.py` every 5 minutes with the project's `.venv` Python (CPU temperature, load and disk usage over MQTT; see `deploy/README.md`).
 - **Logs**: `logs/backend.log`, `logs/device.log` in the repo root (rotated at 1 MB), and `journalctl -u <service>`.
 
 Step by step, with a reboot test → [deploy/README.md → Start everything after reboot](deploy/README.md#start-everything-after-reboot-issue-37).

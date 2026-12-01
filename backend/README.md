@@ -30,7 +30,7 @@ Endpoints, messages and measurements → [docs/architecture.md](../docs/architec
 | `app/logging_setup.py` | Log to the console and to `logs/backend.log` (rotated at 1 MB, 5 old files). Runs once at start-up |
 | `tests/` | pytest tests |
 
-Endpoints so far: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Not done yet: settings from the database (#27) and rewards (#41). Look for `TODO(InfluxDB)` in `app/main.py`.
+Endpoints so far: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`, `GET /pi-status`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Not done yet: settings from the database (#27) and rewards (#41). Look for `TODO(InfluxDB)` in `app/main.py`.
 
 ## How to run
 

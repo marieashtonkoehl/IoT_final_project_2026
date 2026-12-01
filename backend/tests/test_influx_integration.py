@@ -17,6 +17,7 @@ from influxdb_client import InfluxDBClient
 
 from app import storage
 from app.config import settings
+from app.models import PiHealthIn
 from app.storage import flux_string, flux_time
 from conftest import make_press, utc
 
@@ -80,6 +81,8 @@ def test_presses_and_restart_with_real_influxdb(client, influx_store):
         "count": 2,
         "presses_per_plant": 3,
         "last_press": "2026-11-20T11:00:20Z",
+        # 0: the server clock (TEST_NOW) is 1 Dec, these presses are from 20 Nov.
+        "presses_today": 0,
         # no MQTT status received yet (see test_mqtt.py)
         "online": None,
         "locker": None,
@@ -102,6 +105,30 @@ def test_presses_and_restart_with_real_influxdb(client, influx_store):
     assert len(rows) == 2  # both rejected presses were stored
 
 
+def test_resend_by_press_id_with_real_influxdb(client, influx_store):
+    id_a = "3f6c2a9e-8b1d-4e7a-9c55-0d2b7e41a6f3"
+    id_b = "9b2e7d14-5c3a-4f08-a1e6-7d9c0b3f52aa"
+
+    def press(time: str, press_id: str) -> dict:
+        return client.post("/presses", json=make_press(time, press_id)).json()
+
+    assert press("2026-11-20T11:00:00Z", id_a)["result"] == "accepted"
+    # Real second press in the same second (other id): cooldown, stored.
+    assert press("2026-11-20T11:00:00Z", id_b)["result"] == "cooldown"
+    # The newest ACCEPTED press_id is read back from InfluxDB (string field).
+    assert storage.get_last_accepted_press_id("deusto-ria-01") == id_a
+    # Resend of the accepted press: same answer, nothing stored.
+    assert press("2026-11-20T11:00:00Z", id_a) == {
+        "result": "accepted", "count": 1, "presses_per_plant": 3
+    }
+    rows = influx_store.query(
+        f"from(bucket: {flux_string(influx_store.bucket)}) {ONE_DAY}"
+        ' |> filter(fn: (r) => r._measurement == "presses" and r._field == "press_id")'
+        ' |> group() |> keep(columns: ["_time", "_value"])'
+    )
+    assert sorted(row.get_value() for row in rows) == sorted([id_a, id_b])
+
+
 def test_reading_with_real_influxdb(client, influx_store):
     body = {
         "station_id": "deusto-ria-01",
@@ -121,3 +148,20 @@ def test_reading_with_real_influxdb(client, influx_store):
         ("footfall", "interval_s"): 600,
     }
     assert isinstance(values[("environment", "humidity_pct")], float)
+
+
+
+def test_pi_status_with_real_influxdb(client, influx_store):
+    assert client.get("/pi-status").json()["cpu_temp_c"] is None  # empty bucket
+    for timestamp, temp in [("2026-11-20T12:00:00Z", 52.3), ("2026-11-20T12:05:00Z", 53.0)]:
+        storage.save_pi_health(PiHealthIn(
+            station_id="deusto-ria-01", timestamp=timestamp,
+            cpu_temp_c=temp, cpu_load_1m=0.41, disk_used_pct=24,
+        ))
+
+    assert client.get("/pi-status").json() == {
+        "timestamp": "2026-11-20T12:05:00Z",
+        "cpu_temp_c": 53.0,
+        "cpu_load_1m": 0.41,
+        "disk_used_pct": 24.0,
+    }

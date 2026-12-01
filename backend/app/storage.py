@@ -15,7 +15,7 @@ so the tests check exactly what is written to InfluxDB.
 A record is a plain dict, the format the InfluxDB client understands:
     {"measurement": "presses",
      "tags": {"station_id": "deusto-ria-01", "result": "accepted"},
-     "fields": {"count": 1, "progress_count": 7, "temperature_c": 17.4, ...},
+     "fields": {"count": 1, "progress_count": 7, "press_id": "3f6c2a9e-...", ...},
      "time": datetime(2026, 11, 20, 11, 42, 5, tzinfo=timezone.utc)}
 """
 
@@ -125,10 +125,16 @@ def press_record(press: PressIn, result: str, progress_count: int) -> dict:
     values = {name: getattr(press, name) for name in PRESS_SENSOR_FIELDS}
     values["count"] = 1  # always 1, so InfluxDB can sum presses per hour/day
     values["progress_count"] = progress_count
+    fields = clean_fields(values)
+    # press_id is a FIELD, not a tag: it is different for every press, and
+    # every new tag value starts a new series (one series per press would make
+    # InfluxDB slow). Stored as text; left out if the device sent none.
+    if press.press_id is not None:
+        fields["press_id"] = str(press.press_id)
     return {
         "measurement": "presses",
         "tags": {"station_id": press.station_id, "result": result},
-        "fields": clean_fields(values),
+        "fields": fields,
         "time": press.timestamp,
     }
 
@@ -213,6 +219,11 @@ class MemoryStore:
         accepted = self._presses(station_id, "accepted")
         return accepted[-1]["time"] if accepted else None
 
+    def last_accepted_press_id(self, station_id: str) -> Optional[str]:
+        # Same as the Flux query: newest accepted press that HAS a press_id.
+        with_id = [r for r in self._presses(station_id, "accepted") if "press_id" in r["fields"]]
+        return with_id[-1]["fields"]["press_id"] if with_id else None
+
     def count_accepted_since(self, station_id: str, since_utc: datetime) -> int:
         return len([r for r in self._presses(station_id, "accepted") if r["time"] >= since_utc])
 
@@ -280,6 +291,16 @@ class MemoryStore:
 
         return [{"date": d, "count": totals[d]} for d in sorted(totals.keys())]
 
+    def latest_pi_status(self, station_id: str) -> Optional[dict]:
+        points = [
+            r
+            for r in self.records
+            if r["measurement"] == "pi_status" and r["tags"]["station_id"] == station_id
+        ]
+        if not points:
+            return None
+        newest = max(points, key=lambda r: r["time"])
+        return {"time": newest["time"], **newest["fields"]}
 
 
 # Building Flux queries (plain text, no database needed, easy to test)
@@ -369,6 +390,16 @@ from(bucket: {flux_string(bucket)})
 def last_accepted_query(bucket: str, station_id: str) -> str:
     """Query: newest accepted press of the station."""
     return _newest_row_query(bucket, _presses_filter(station_id, "count", "accepted"))
+
+
+def last_accepted_press_id_query(bucket: str, station_id: str) -> str:
+    """Query: press_id of the newest accepted press of the station.
+
+    Filters on the press_id field, so presses stored without one (old
+    device code) are skipped: the answer is the newest accepted press that
+    has a press_id. Fine as long as one device doesn't mix both kinds.
+    """
+    return _newest_row_query(bucket, _presses_filter(station_id, "press_id", "accepted"))
 
 
 def count_accepted_since_query(bucket: str, station_id: str, since_utc: datetime) -> str:
@@ -465,6 +496,25 @@ from(bucket: {flux_string(bucket)})
 
 
 
+def latest_pi_status_query(bucket: str, station_id: str) -> str:
+    """Query: the newest value of each Pi health field of the station (#38).
+
+    One series per field (cpu_temp_c, cpu_load_1m, disk_used_pct), so last()
+    gives the newest value of each. `pi_status` has no `result` tag (see
+    KEEP_USED_COLUMNS above), so _field can be kept as well.
+    """
+    condition = (
+        f"r._measurement == {flux_string('pi_status')}"
+        f" and r.station_id == {flux_string(station_id)}"
+    )
+    return f"""
+from(bucket: {flux_string(bucket)})
+  |> range(start: {flux_time(RANGE_START)}, stop: {flux_time(RANGE_STOP)})
+  |> filter(fn: (r) => {condition})
+  |> last()
+  |> keep(columns: ["_time", "_field", "_value"])
+"""
+
 # Store 2: InfluxDB (main one)
 
 
@@ -527,6 +577,10 @@ class InfluxStore:
             return None
         return rows[-1].get_time().astimezone(timezone.utc)
 
+    def last_accepted_press_id(self, station_id: str) -> Optional[str]:
+        rows = self.query(last_accepted_press_id_query(self.bucket, station_id))
+        return str(rows[-1].get_value()) if rows else None
+
     def count_accepted_since(self, station_id: str, since_utc: datetime) -> int:
         rows = self.query(count_accepted_since_query(self.bucket, station_id, since_utc))
         # No accepted press in that time = no rows at all.
@@ -571,6 +625,15 @@ class InfluxStore:
                 by_day[day_key] = by_day.get(day_key, 0) + int(val)
         return [{"date": d, "count": by_day[d]} for d in sorted(by_day.keys())]
 
+
+    def latest_pi_status(self, station_id: str) -> Optional[dict]:
+        rows = self.query(latest_pi_status_query(self.bucket, station_id))
+        if not rows:  # no Pi health message stored yet
+            return None
+        latest = {row.get_field(): row.get_value() for row in rows}
+        # All three fields come from the same message, so they share one time.
+        latest["time"] = max(row.get_time() for row in rows).astimezone(timezone.utc)
+        return latest
 
 
 # The functions main.py uses
@@ -626,6 +689,14 @@ def get_last_accepted_time(station_id: str) -> Optional[datetime]:
     return _store().last_accepted_time(station_id)
 
 
+def get_last_accepted_press_id(station_id: str) -> Optional[str]:
+    """press_id of the last accepted press (that had one), or None.
+
+    Used to recognise a press the device sent again (see rules.is_resent_press).
+    """
+    return _store().last_accepted_press_id(station_id)
+
+
 def count_accepted_since(station_id: str, since_utc: datetime) -> int:
     """How many presses were accepted at or after `since_utc`.
 
@@ -661,6 +732,18 @@ def set_progress_count(station_id: str, count: int) -> None:
         _progress[station_id] = count
 
 
+def forget_progress_count(station_id: str) -> None:
+    """Forget the progress count in memory, so the next request reads it again
+    from the database (see get_progress_count).
+
+    Used when saving a press failed: we can't know if the point was saved
+    or not (a timeout can happen AFTER InfluxDB wrote it), so the database
+    is the only safe answer.
+    """
+    with _progress_lock:
+        _progress.pop(station_id, None)
+
+
 def save_press(press: PressIn, result: str, progress_count: int) -> None:
     """Write one press (accepted or rejected) to `presses`."""
     _store().write([press_record(press, result, progress_count)])
@@ -689,3 +772,11 @@ def get_environment_series(station_id: str, range_str: str = "24h") -> Dict[str,
 def get_presses_per_day(station_id: str, range_str: str = "24h") -> List[dict]:
     """Daily press counts for `range_str` ('24h', '7d', '30d')."""
     return _store().presses_per_day(station_id, range_str)
+
+
+def get_latest_pi_status(station_id: str) -> Optional[dict]:
+    """Newest Pi health values, or None if none is stored yet.
+
+    {"time": datetime (UTC), "cpu_temp_c": 52.3, "cpu_load_1m": 0.41, "disk_used_pct": 23.7}
+    """
+    return _store().latest_pi_status(station_id)

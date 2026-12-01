@@ -23,6 +23,7 @@ os.environ["MAX_FUTURE_SKEW_SECONDS"] = "300"
 
 import json  # noqa: E402  (imports after the settings on purpose)
 from datetime import datetime, timezone  # noqa: E402
+from typing import Optional  # noqa: E402
 
 import paho.mqtt.client as paho  # noqa: E402
 import pytest  # noqa: E402
@@ -119,9 +120,13 @@ def client():
     return TestClient(app)
 
 
-def make_press(timestamp: str) -> dict:
-    """A valid press body with the given timestamp (sensor values from data-model.md)."""
-    return {
+def make_press(timestamp: str, press_id: Optional[str] = None) -> dict:
+    """A valid press body with the given timestamp (sensor values from data-model.md).
+
+    press_id is only in the body if given: without it, the press looks like
+    one from old device code (never treated as a resend).
+    """
+    body = {
         "station_id": "deusto-ria-01",
         "timestamp": timestamp,
         "temperature_c": 17.4,
@@ -133,6 +138,9 @@ def make_press(timestamp: str) -> dict:
         "eco2_ppm": 450,
         "motion_count_10min": 14,
     }
+    if press_id is not None:
+        body["press_id"] = press_id
+    return body
 
 
 def stored(store, measurement: str) -> list:
