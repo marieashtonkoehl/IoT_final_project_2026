@@ -10,6 +10,7 @@ The device script. Runs on the Raspberry Pi 5 all the time, as a systemd service
 - Drives the LED bar and the servo latch. No buzzer.
 
 - `tests/`:  one small test script per sensor/actuator (Sprint 1)
+- `unit_tests/`: pytest tests for pure logic, no hardware needed (e.g. LED bar segments, #93). Run from the repo folder: `python -m pytest device/unit_tests`
 - GPIO access via the Grove library / gpiozero (RPi.GPIO does not work on the Pi 5)
 
 Messages and topics → [docs/data-model.md](../docs/data-model.md).
