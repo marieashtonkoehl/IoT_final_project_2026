@@ -102,6 +102,7 @@ SGP30_WARMUP = 15        # seconds after start whose values are ignored
 MOTION_WINDOW = 600      # seconds for motion_count_10min
 US_MEASURE_EVERY = 0.06  # seconds; the ultrasonic sensor needs ~60 ms between measurements
 US_SETUP_READINGS = 50   # measurements (~3 s) for the "free distance" log line at start
+US_FAIL_READINGS = 50    # no echo this many times in a row (~3 s) = sensor not working
 HTTP_TIMEOUT = 5         # seconds to wait for the back end
 RETRY_DELAY = 5          # seconds between tries while the back end is down
 BUFFER_MAX = 1000        # messages kept while the back end is down
@@ -278,6 +279,12 @@ class UltrasonicCounter:
     Own thread: one measurement waits up to ~27 ms for the echo, which would
     slow down the button in the main loop. The main loop only asks for the
     numbers: total() for the timed reading, count_last() for a press.
+    
+    Unplugged sensor (review #102): the GPIO pin still opens, it just never
+    gets an echo, which looks like "nobody walked past". So: if the sensor saw
+    the free distance at start (echoes) and then gets no echo for
+    US_FAIL_READINGS readings in a row, it counts as not working (ok() is
+    False, the counts are sent as null) until echoes come back.
     """
 
     def __init__(self, sig, gpio_class, detect_cm):
@@ -289,6 +296,7 @@ class UltrasonicCounter:
         self._total = 0          # passers-by since start
         self._times = deque()    # times (monotonic) of the passers-by in the last MOTION_WINDOW s
         self._stop = threading.Event()
+        self._working = True     # False while the sensor gives no echo at all
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
@@ -300,6 +308,11 @@ class UltrasonicCounter:
         with self._lock:
             return self._total
 
+    def ok(self):
+        """False while the sensor seems unplugged or broken (counts are null then)."""
+        with self._lock:
+            return self._working
+
     def count_last(self, seconds, now):
         """Passers-by in the last `seconds` before `now` (time.monotonic())."""
         with self._lock:
@@ -308,15 +321,30 @@ class UltrasonicCounter:
     def _run(self):
         setup_cm = []            # first measurements, for the "free distance" log line
         setup_done = False
+        check_failure = False    # True once echoes were seen at start (free distance known)
+        no_echo = 0              # readings without echo in a row
         next_measure = time.monotonic()
         while not self._stop.is_set():
             try:
                 cm = sensors.measure_cm(self.sig, self.gpio_class)
-                sensor_ok("ultrasonic")
-            except Exception as err:
-                sensor_failed("ultrasonic", err)
+            except Exception as err:   # GPIO error: same as no echo
+                log.debug("Ultrasonic measurement failed: %s", err)
                 cm = None
             now = time.monotonic()
+
+            # Unplugged / broken? (see the class docstring)
+            if cm is None:
+                no_echo += 1
+                if check_failure and no_echo == US_FAIL_READINGS:
+                    with self._lock:
+                        self._working = False
+                    sensor_failed("ultrasonic", f"no echo for {US_FAIL_READINGS} readings, unplugged?")
+            else:
+                no_echo = 0
+                if not self.ok():
+                    with self._lock:
+                        self._working = True
+                    sensor_ok("ultrasonic")
             if self.counter.update(cm):
                 with self._lock:
                     self._total += 1
@@ -331,6 +359,9 @@ class UltrasonicCounter:
                 if len(setup_cm) >= US_SETUP_READINGS:
                     setup_done = True
                     self._log_setup(setup_cm)
+                    # Only with echoes at start: in an open space without
+                    # anything within 350 cm, "no echo" is normal.
+                    check_failure = any(c is not None for c in setup_cm)
 
             next_measure += US_MEASURE_EVERY
             if next_measure < time.monotonic():     # fell behind: don't catch up
@@ -813,9 +844,9 @@ def main():
                         body = {"station_id": STATION_ID, "timestamp": timestamp,
                                 "press_id": str(uuid.uuid4())}
                         body.update(read_values(hw, sgp, PRESS_GROUPS))
-                        # passers-by in the last 10 min (null without the sensor)
+                        # passers-by in the last 10 min (null without a working sensor)
                         body["motion_count_10min"] = (
-                            us.count_last(MOTION_WINDOW, now) if us else None)
+                            us.count_last(MOTION_WINDOW, now) if us and us.ok() else None)
                         sender.send("/presses", body)
                         log.info("Button pressed at %s", timestamp)
                     elif hw.btn_led:
@@ -848,8 +879,11 @@ def main():
                 body.update(read_values(hw, sgp, due - {"passerby_count"}))
                 if "passerby_count" in due and us:
                     total = us.total()
-                    body["motion_count"] = total - total_at_last_sent
-                    body["interval_s"] = round(now - last_count_sent)
+                    if us.ok():
+                        body["motion_count"] = total - total_at_last_sent
+                        body["interval_s"] = round(now - last_count_sent)
+                    else:                              # sensor not working: null, not 0
+                        body["motion_count"] = None
                     total_at_last_sent = total
                     last_count_sent = now
                 if len(body) > 2:                      # more than station_id + timestamp
