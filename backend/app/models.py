@@ -120,7 +120,7 @@ class PressIn(SensorMessage):
         "can recognise the resend.",
     )
     motion_count_10min: Optional[int] = Field(
-        None, ge=0, description="PIR triggers in the last 10 minutes."
+        None, ge=0, description="Passers-by counted by the ultrasonic sensor in the last 10 minutes (#88)."
     )
 
 
@@ -130,10 +130,10 @@ class ReadingIn(SensorMessage):
     model_config = ConfigDict(json_schema_extra={"examples": [READING_EXAMPLE]})
 
     motion_count: Optional[int] = Field(
-        None, ge=0, description="PIR triggers during the interval."
+        None, ge=0, description="Passers-by counted by the ultrasonic sensor during the interval (#88)."
     )
     interval_s: Optional[int] = Field(
-        None, ge=0, description="Length of the PIR counting interval, seconds."
+        None, ge=0, description="Length of the counting interval, seconds."
     )
 
 
