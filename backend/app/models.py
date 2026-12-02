@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Example messages, copied from docs/data-model.md. Shown on the /docs page.
 PRESS_EXAMPLE = {
@@ -273,6 +273,86 @@ class PiStatusOut(BaseModel):
         description="Load average over 1 minute (running processes; the Pi 5 has 4 cores)."
     )
     disk_used_pct: Optional[float] = Field(description="SD card in use, %.")
+
+# Settings (#27): changed on the web page with PUT /settings
+
+# The LED bar used in the MVP has 10 LEDs (docs/wiring.md, device/sensors.py BAR_SEGMENTS).
+# The device could scale a larger target, but then some presses would light
+# no new LED, and visitors would think the press did not count.
+MAX_PRESSES_PER_PLANT = 10
+
+
+class SettingsIn(BaseModel):
+    """Body of `PUT /settings`: any of the three values (the others stay as they are)."""
+
+    # extra="forbid": a typo like "cooldown" is a 422, not silently ignored.
+    # strict=True on the fields below: only real whole numbers. Without it,
+    # "5" or 5.0 would also be read as a number.
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"examples": [{"cooldown_s": 60}, {"presses_per_plant": 5}]},
+    )
+
+    cooldown_s: Optional[int] = Field(
+        None,
+        ge=1,
+        strict=True,
+        description="Min. seconds between two accepted presses. At least 1: InfluxDB "
+        "keeps whole seconds, and the duplicate check (#81) relies on two accepted "
+        "presses never being in the same second.",
+    )
+    daily_cap: Optional[int] = Field(
+        None, ge=1, strict=True, description="Max. accepted presses per day (Europe/Madrid)."
+    )
+    presses_per_plant: Optional[int] = Field(
+        None,
+        ge=1,
+        le=MAX_PRESSES_PER_PLANT,
+        strict=True,
+        description="Accepted presses for one plant, 1 to 10 (the LED bar has 10 LEDs). "
+        "Applies from the next round.",
+    )
+
+    @model_validator(mode="after")
+    def at_least_one_value(self) -> "SettingsIn":
+        """An empty body ({}) changes nothing: refuse it (422) instead of storing a point."""
+        if self.cooldown_s is None and self.daily_cap is None and self.presses_per_plant is None:
+            raise ValueError("give at least one of cooldown_s, daily_cap, presses_per_plant")
+        return self
+
+
+class SettingsOut(BaseModel):
+    """Answer to `GET /settings` and `PUT /settings`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "cooldown_s": 300,
+                    "daily_cap": 50,
+                    "presses_per_plant": 5,
+                    "presses_per_plant_active": 10,
+                    "source": "web",
+                    "changed_at": "2026-11-20T12:00:00Z",
+                }
+            ]
+        }
+    )
+
+    cooldown_s: int = Field(description="Min. seconds between two accepted presses.")
+    daily_cap: int = Field(description="Max. accepted presses per day (Europe/Madrid).")
+    presses_per_plant: int = Field(
+        description="Stored setting. Applies from the next round (next plant)."
+    )
+    presses_per_plant_active: int = Field(
+        description="Target of the CURRENT round (what GET /status shows). Differs from "
+        "presses_per_plant after a change in the middle of a round."
+    )
+    source: Literal["env", "web"] = Field(
+        description="env = start values from .env (first start), web = changed on the web page."
+    )
+    changed_at: datetime = Field(description="When these settings were stored (UTC).")
+
 
 class HealthOut(BaseModel):
     """Answer to `GET /health`."""

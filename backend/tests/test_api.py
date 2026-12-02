@@ -6,11 +6,9 @@ cooldown 10 s, daily cap 5, presses per plant 3.
 Run from the backend/ folder:  pytest
 """
 
-from dataclasses import replace
-
 import pytest
 
-from app import main, storage
+from app import storage
 from app.models import PiHealthIn
 from conftest import make_press, stored, utc
 
@@ -280,10 +278,10 @@ def test_reading_in_the_future_is_rejected(client, store, clock):
     assert store.records == []
 
 
-def test_rules_use_message_time_not_arrival_time(client, monkeypatch):
+def test_rules_use_message_time_not_arrival_time(client):
     # Like buffered presses sent after an outage: they arrive at the same
     # moment, but their timestamps are 10 minutes apart (cooldown 300 s).
-    monkeypatch.setattr(main, "settings", replace(main.settings, press_cooldown_seconds=300))
+    assert client.put("/settings", json={"cooldown_s": 300}).status_code == 200
 
     first = client.post("/presses", json=make_press("2026-11-20T10:00:00Z"))
     second = client.post("/presses", json=make_press("2026-11-20T10:10:00Z"))

@@ -44,7 +44,7 @@ def test_unknown_field_is_an_error():
 def test_press_line_protocol_has_the_right_types():
     body = make_press("2026-11-20T11:42:05Z")
     body["humidity_pct"] = 62  # a whole number in the JSON
-    record = storage.press_record(PressIn(**body), "accepted", 7)
+    record = storage.press_record(PressIn(**body), "accepted", 7, 10)
     line = line_protocol(record)
 
     # In line protocol, ints end with "i" and floats don't.
@@ -61,7 +61,7 @@ def test_press_line_protocol_has_the_right_types():
 
 
 def test_rejected_press_record():
-    record = storage.press_record(PressIn(**make_press("2026-11-20T11:42:05Z")), "daily_cap", 4)
+    record = storage.press_record(PressIn(**make_press("2026-11-20T11:42:05Z")), "daily_cap", 4, 10)
     assert record["measurement"] == "presses"
     assert record["tags"] == {"station_id": "deusto-ria-01", "result": "daily_cap"}
     assert record["fields"]["count"] == 1
@@ -74,7 +74,7 @@ ID_B = "9b2e7d14-5c3a-4f08-a1e6-7d9c0b3f52aa"
 
 
 def test_press_id_is_a_string_field_not_a_tag():
-    record = storage.press_record(PressIn(**make_press("2026-11-20T11:42:05Z", ID_A)), "accepted", 1)
+    record = storage.press_record(PressIn(**make_press("2026-11-20T11:42:05Z", ID_A)), "accepted", 1, 10)
     assert record["fields"]["press_id"] == ID_A
     assert isinstance(record["fields"]["press_id"], str)
     assert "press_id" not in record["tags"]
@@ -85,7 +85,7 @@ def test_press_id_is_a_string_field_not_a_tag():
 
 
 def test_press_without_press_id_has_no_press_id_field():
-    record = storage.press_record(PressIn(**make_press("2026-11-20T11:42:05Z")), "accepted", 1)
+    record = storage.press_record(PressIn(**make_press("2026-11-20T11:42:05Z")), "accepted", 1, 10)
     assert "press_id" not in record["fields"]
     assert "press_id" not in line_protocol(record)
 
@@ -93,7 +93,15 @@ def test_press_without_press_id_has_no_press_id_field():
 def test_press_record_without_sensors():
     # All sensors failed: the press is still stored (count + progress_count).
     press = PressIn(station_id="deusto-ria-01", timestamp="2026-11-20T11:42:05Z")
-    assert storage.press_record(press, "accepted", 1)["fields"] == {"count": 1, "progress_count": 1}
+    assert storage.press_record(press, "accepted", 1, 10)["fields"] == {
+        "count": 1, "progress_count": 1, "presses_per_plant": 10
+    }
+
+
+def test_press_record_has_the_round_target_as_int():
+    record = storage.press_record(PressIn(**make_press("2026-11-20T11:42:05Z")), "accepted", 7, 10)
+    assert record["fields"]["presses_per_plant"] == 10
+    assert "presses_per_plant=10i" in line_protocol(record)
 
 
 def test_empty_reading_gives_no_records():
@@ -107,62 +115,65 @@ def test_interval_without_motion_count_gives_no_footfall():
 
 
 
-# Progress restore rule (presses per plant = 10 here)
+# Progress restore rule. newest = (progress_count, presses_per_plant of its
+# round) of the newest press; the current setting is 5 here.
 
 
 @pytest.mark.parametrize(
     "newest, expected",
     [
-        (None, 0),  # no press stored yet
-        (0, 0),
-        (7, 7),  # in the middle of a cycle
-        (9, 9),
-        (10, 0),  # the press that earned a plant: next cycle starts at 0
-        (12, 0),  # above presses_per_plant (e.g. setting was lowered): also 0
+        (None, (0, 5)),  # no press stored yet: new round with the current setting
+        ((0, 10), (0, 5)),  # count 0: no round started, current setting
+        ((7, 10), (7, 10)),  # in the middle of a round: keeps ITS target (10, not 5)
+        ((9, 10), (9, 10)),
+        ((10, 10), (0, 5)),  # the press that earned a plant: next round, current setting
+        ((5, 5), (0, 5)),  # plant of a round with target 5
+        ((7, None), (0, 5)),  # old point without the field: current setting (7 >= 5)
+        ((3, None), (3, 5)),  # old point, below the current setting
     ],
 )
 def test_restore_progress(newest, expected):
-    assert storage.restore_progress(newest, presses_per_plant=10) == expected
+    assert storage.restore_progress(newest, current_presses_per_plant=5) == expected
 
 
 def test_progress_is_restored_on_first_use_only(store):
-    store.write([storage.press_record(PressIn(**make_press("2026-11-20T11:00:00Z")), "accepted", 2)])
-    assert storage.get_progress_count("deusto-ria-01", presses_per_plant=3) == 2
+    store.write([storage.press_record(PressIn(**make_press("2026-11-20T11:00:00Z")), "accepted", 2, 10)])
+    assert storage.get_progress("deusto-ria-01") == (2, 10)
 
-    # Later changes come from set_progress_count, not from the database.
-    storage.set_progress_count("deusto-ria-01", 0)
-    assert storage.get_progress_count("deusto-ria-01", presses_per_plant=3) == 0
+    # Later changes come from set_progress, not from the database.
+    storage.set_progress("deusto-ria-01", 0, 3)
+    assert storage.get_progress_count("deusto-ria-01") == 0
 
 
 def test_restore_uses_newest_press_even_if_rejected(store):
     press = PressIn(**make_press("2026-11-20T11:00:00Z"))
     later = PressIn(**make_press("2026-11-20T11:00:05Z"))
     # Written in the wrong order on purpose: "newest" means newest timestamp.
-    store.write([storage.press_record(later, "cooldown", 5), storage.press_record(press, "accepted", 4)])
-    assert storage.get_progress_count("deusto-ria-01", presses_per_plant=10) == 5
+    store.write([storage.press_record(later, "cooldown", 5, 10), storage.press_record(press, "accepted", 4, 10)])
+    assert storage.get_progress_count("deusto-ria-01") == 5
 
 
 def test_last_accepted_press_id_skips_rejected_presses(store):
     accepted = PressIn(**make_press("2026-11-20T11:00:00Z", ID_A))
     rejected = PressIn(**make_press("2026-11-20T11:00:05Z", ID_B))
-    store.write([storage.press_record(accepted, "accepted", 1), storage.press_record(rejected, "cooldown", 1)])
+    store.write([storage.press_record(accepted, "accepted", 1, 10), storage.press_record(rejected, "cooldown", 1, 10)])
     assert storage.get_last_accepted_press_id("deusto-ria-01") == ID_A
 
 
 def test_last_accepted_press_id_is_none_without_ids(store):
-    store.write([storage.press_record(PressIn(**make_press("2026-11-20T11:00:00Z")), "accepted", 1)])
+    store.write([storage.press_record(PressIn(**make_press("2026-11-20T11:00:00Z")), "accepted", 1, 10)])
     assert storage.get_last_accepted_press_id("deusto-ria-01") is None
 
 
 def test_reads_are_per_station(store):
     other = make_press("2026-11-20T11:00:00Z")
     other["station_id"] = "other-01"
-    store.write([storage.press_record(PressIn(**other), "accepted", 6)])
+    store.write([storage.press_record(PressIn(**other), "accepted", 6, 10)])
 
     assert storage.get_last_accepted_time("deusto-ria-01") is None
     assert storage.count_accepted_since("deusto-ria-01", utc("2026-11-20T00:00:00Z")) == 0
-    assert storage.get_progress_count("deusto-ria-01", presses_per_plant=10) == 0
-    assert storage.get_progress_count("other-01", presses_per_plant=10) == 6
+    assert storage.get_progress_count("deusto-ria-01") == 0
+    assert storage.get_progress_count("other-01") == 6
 
 
 
@@ -204,9 +215,47 @@ ALL_QUERIES = {
     "count_since": storage.count_accepted_since_query(
         "pollinator", "deusto-ria-01", utc("2026-11-19T23:00:00Z")
     ),
-    "newest_progress": storage.newest_progress_query("pollinator", "deusto-ria-01"),
     "last_press_id": storage.last_accepted_press_id_query("pollinator", "deusto-ria-01"),
 }
+# These keep _field (and source) too: they have no `result` tag in the answer either.
+FIELD_QUERIES = {
+    "newest_progress": storage.newest_progress_query("pollinator", "deusto-ria-01"),
+    "newest_accepted_progress": storage.newest_progress_query(
+        "pollinator", "deusto-ria-01", "accepted"
+    ),
+    "newest_settings": storage.newest_settings_query("pollinator", "deusto-ria-01"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(FIELD_QUERIES))
+def test_field_queries(name):
+    query = FIELD_QUERIES[name]
+    assert "params." not in query  # would fail on InfluxDB OSS
+    assert 'from(bucket: "pollinator")' in query
+    assert 'r.station_id == "deusto-ria-01"' in query
+    steps = [line.strip() for line in query.strip().splitlines()]
+    # newest row PER FIELD, and never the `result` tag in the answer
+    assert steps[-5:-1] == [
+        "|> last()",
+        '|> group(columns: ["_field"])',
+        '|> sort(columns: ["_time"])',
+        "|> last()",
+    ]
+    assert steps[-1].startswith('|> keep(columns: ["_time", "_field", "_value"')
+    assert '"result"' not in steps[-1]
+
+
+def test_newest_progress_query_fields_and_result_filter():
+    query = FIELD_QUERIES["newest_progress"]
+    assert '(r._field == "progress_count" or r._field == "presses_per_plant")' in query
+    assert "r.result" not in query  # any result: rejected presses carry the progress too
+    assert 'r.result == "accepted"' in FIELD_QUERIES["newest_accepted_progress"]
+
+
+def test_newest_settings_query_keeps_source():
+    query = FIELD_QUERIES["newest_settings"]
+    assert 'r._measurement == "settings"' in query
+    assert query.strip().endswith('|> keep(columns: ["_time", "_field", "_value", "source"])')
 
 
 @pytest.mark.parametrize("name", sorted(ALL_QUERIES))

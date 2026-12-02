@@ -23,14 +23,14 @@ Endpoints, messages and measurements → [docs/architecture.md](../docs/architec
 | `app/main.py` | Creates the FastAPI app, defines the endpoints, serves `frontend/` at `/` |
 | `app/models.py` | Pydantic models: the JSON the API accepts and returns (as in `docs/data-model.md`) |
 | `app/rules.py` | Cooldown, daily cap (Europe/Madrid day) and presses-per-plant decisions |
-| `app/storage.py` | Writes presses, readings and Pi health to InfluxDB and reads them back (last accepted press, presses today, progress count). Also has a small in-memory store used by the tests |
+| `app/storage.py` | Writes presses, readings, Pi health, settings and operator actions to InfluxDB and reads them back (last accepted press, presses today, progress count, current settings). Keeps the progress and the current settings in memory. Also has a small in-memory store used by the tests |
 | `app/mqtt.py` | MQTT client (paho-mqtt): receives station status (kept in memory for `GET /status`) and Pi health (stored in `pi_status`), sends LED and unlock commands. Reconnects on its own |
-| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT`, `MAX_FUTURE_SKEW_SECONDS`, `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`, `API_HOST` / `API_PORT` and `LOG_DIR` from the repo-root `.env` |
+| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT` (start values only, see below), `MAX_FUTURE_SKEW_SECONDS`, `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`, `API_HOST` / `API_PORT` and `LOG_DIR` from the repo-root `.env` |
 | `app/__main__.py` | `python -m app`: starts the server with `API_HOST` / `API_PORT` from `.env`. Used by the systemd service |
 | `app/logging_setup.py` | Log to the console and to `logs/backend.log` (rotated at 1 MB, 5 old files). Runs once at start-up |
 | `tests/` | pytest tests |
 
-Endpoints so far: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`, `GET /pi-status`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Not done yet: settings from the database (#27) and rewards (#41). Look for `TODO(InfluxDB)` in `app/main.py`.
+Endpoints so far: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`, `GET /pi-status`, `GET /settings`, `PUT /settings`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Not done yet: rewards (#41, look for `TODO(InfluxDB)` in `app/main.py`) and the login (#60, look for `TODO(#60)`).
 
 ## How to run
 
@@ -50,6 +50,8 @@ All commands start in the **repo root** (`IoT_final_project_2026/`).
    ```
 
 3. Settings: make sure `.env` exists in the repo root (`cp .env.example .env`). Without it, the defaults are used (cooldown 300 s, daily cap 50, 10 presses per plant). For a demo, set e.g. `PRESS_COOLDOWN_SECONDS=10`.
+
+  only **start values**: stored in InfluxDB (`settings`) on the first request, and from then on InfluxDB wins. To change them later, use `PUT /settings` (e.g. on <http://localhost:8000/docs>), not `.env`.
 
    The back end needs **InfluxDB** for `/presses`, `/readings` and `/status` (see [Run on the Pi with InfluxDB](#run-on-the-pi-with-influxdb)). Without it, those endpoints answer `503`; `/health`, `/docs` and the web page still work.
 
@@ -160,7 +162,13 @@ pytest -v tests/test_influx_integration.py
 
 - The rules use the `timestamp` in the message, not the server clock. A timestamp more than `MAX_FUTURE_SKEW_SECONDS` (default 300) ahead of the server clock gets `422` and is not stored, because one press dated in the future would block all later presses (cooldown). Past timestamps are always fine (the device script may send buffered presses later).
 - Every press is stored in `presses`, also rejected ones (tag `result`). Readings go to `environment` and `footfall`. `null` sensor values are left out of the point.
-- After a restart, the progress count comes back from `progress_count` of the newest stored press. The press that earned a plant is stored with `progress_count` = `presses_per_plant`, which means the next cycle starts at 0.
+- After a restart, the progress count comes back from `progress_count` of the newest stored press, and the target of the current round from its `presses_per_plant`. The press that earned a plant is stored with `progress_count` = `presses_per_plant`, which means the next cycle starts at 0.
+- Settings (#27): `GET /settings` / `PUT /settings` (partial update; `cooldown_s` ≥ 1, `daily_cap` ≥ 1, `presses_per_plant` 1–10, else `422`). Current values = newest InfluxDB `settings` point, kept in memory. `cooldown_s` and `daily_cap` apply to the next press; `presses_per_plant` from the next round (at once if the count is 0). Every change also writes an `operator_actions` point. **No login yet (#60).**
+- Quick try:
+
+  ```bash
+  curl -X PUT http://localhost:8000/settings -H "Content-Type: application/json" -d '{"cooldown_s": 10}'
+  ```
 - The day for the daily cap runs from midnight to midnight Europe/Madrid. Timestamps stay in UTC.
 - A press or reading with a different `station_id` than `STATION_ID` gets `400`. A wrong type (e.g. `"temperature_c": "warm"`) or an unknown field (e.g. a typo like `temp_c`) gets `422`.
 - `count` in the answer shows the full cycle (e.g. 10 of 10) on the press that earns a plant; the next accepted press starts at 1.

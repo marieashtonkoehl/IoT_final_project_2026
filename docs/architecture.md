@@ -77,7 +77,7 @@ Nothing else runs from cron. Timed sensor readings happen inside the device scri
 
 ## Settings and login
 
-- **Editable settings** (cooldown, daily cap, presses per plant) are stored in InfluxDB, measurement `settings`. Each change is a new point. The newest point is the current setting. `.env` gives the start values.
+- **Editable settings** (cooldown, daily cap, presses per plant) are stored in InfluxDB, measurement `settings`. Each change is a new point. The newest point is the current setting. `.env` gives the start values, used only when there is no `settings` point yet; after that InfluxDB wins and later `.env` changes are ignored (issue #27).
 - **Login**: one shared login for operators and partners. One username and one hashed password in `.env` on the Pi (issue #60). The web page needs a login.
 - **Action log**: login, settings change and manual unlock are logged in measurement `operator_actions`: what and when (not who, because the login is shared).
 - Possible next step: separate accounts per person, so the log can also record who did what.
@@ -110,7 +110,7 @@ Used by the web page (login required, except `/health`):
 | GET | `/rewards?from=&to=` | Unlocks: time, trigger, presses in cycle |
 | GET | `/pi-status` | Latest Pi health: CPU temperature, load, disk, and when it was measured (issue #38) |
 | GET | `/report` | Averages, medians, trends (issue #44) |
-| GET / PUT | `/settings` | Read / change cooldown, daily cap, presses per plant |
+| GET / PUT | `/settings` | Read / change `cooldown_s`, `daily_cap`, `presses_per_plant` (issue #27). GET → the three values + `presses_per_plant_active` (target of the current round), `source` (`env` / `web`), `changed_at`. PUT: any of the three (partial update); `cooldown_s` ≥ 1, `daily_cap` ≥ 1, `presses_per_plant` 1–10, else `422`; answers like GET. `503` when InfluxDB is down. No login yet (#60) |
 | POST | `/locker/unlock` | Manual unlock |
 
 - FastAPI also serves the web page (`frontend/`) and the OpenAPI docs (`/docs`), on the same server as the API.
@@ -124,16 +124,16 @@ Used by the web page (login required, except `/health`):
 2. The device script debounces the button.
 3. The device script reads all sensors at that moment and adds the passer-by count of the last 10 minutes.
 4. It sends one JSON message with `POST /presses` to FastAPI.
-5. The back end reads the current settings (newest `settings` point) and checks the rules:
+5. The back end takes the current settings (newest `settings` point, kept in memory after the first read) and checks the rules:
    - inside the cooldown → `cooldown`
    - above the daily cap → `daily_cap` (the day runs from midnight to midnight Europe/Madrid; timestamps are still stored in UTC)
    - otherwise → `accepted`
 6. The back end writes the press to the `presses` measurement with tag `result`. Rejected presses are stored too.
 7. The back end answers with the result and the progress (`count` = accepted presses since the last unlock).
 8. If the press was accepted, the back end publishes an LED command (`cmd/led`, QoS 1) with the new level. The device script sets the LED bar.
-9. If `count` reaches `presses_per_plant`:
+9. If `count` reaches `presses_per_plant` of the current round (fixed when the round's first press is accepted):
    1. The back end publishes an unlock command (`cmd/unlock`, QoS 1) and writes a `rewards` point (`trigger=target`).
-   2. The back end resets the count to 0 and publishes an LED command with level 0.
+   2. The back end resets the count to 0 and publishes an LED command with level 0. The new round gets the current `presses_per_plant` setting, so this command carries its `max`.
    3. The device script unlocks the servo and resets the LED bar. It publishes station status with `locker: open`.
    4. After 60 s the device script locks the latch again and publishes `locker: locked`.
 10. On its next poll, the web page shows the new press, progress and locker state.
@@ -149,8 +149,9 @@ Commands use QoS 1, so the device may receive the same command twice. Each comma
 - **Timed readings**: the device script reads each sensor at its own interval (from `.env`, set after Sprint 1 tests) and sends `POST /readings`. The back end writes `environment` and `footfall` points.
 - **Station status**: the device script publishes its status (QoS 0, retained) when it changes and on start. Its MQTT last will sets `online: false` if it disconnects.
 - **Pi health**: cron starts the Pi status script every 5 min. It publishes CPU temperature, load and disk (QoS 0). The back end writes a `pi_status` point.
-- **Settings change**: a logged-in user changes a setting on the web page → `PUT /settings` → new `settings` point + `operator_actions` point. The new value applies to the next press.
-- **Back-end start / restart**: the back end restores the current progress (`count`) from the `progress_count` field of the newest `presses` point, so a restart does not lose progress toward the next plant.
+- **Settings change**: a logged-in user changes a setting on the web page → `PUT /settings` → new `settings` point (`source=web`) + `operator_actions` point, written together. `cooldown_s` and `daily_cap` apply to the next press. `presses_per_plant` applies from the next round, never in the middle of one: if the count is 0 it applies at once and the back end sends `cmd/led` with level 0 and the new `max`; otherwise the current round keeps its old target until the plant is earned, and the LED command with level 0 after that unlock carries the new `max`. (Login: #60, not built yet.)
+- **First start**: on the first request, if there is no `settings` point for the station, the back end stores the `.env` start values (`source=env`). Not at start-up, so the back end also starts while InfluxDB is down.
+- **Back-end start / restart**: the back end restores the current progress (`count`) and the target of the current round from the `progress_count` and `presses_per_plant` fields of the newest `presses` point, so a restart does not lose progress toward the next plant, and a changed setting still waits for the next round.
 - **Device script start**: the device script always moves the latch to "locked" when it starts, then publishes station status with `locker: locked`. So the locker cannot stay open after a crash or power loss.
 - **Daily cap reset**: the daily cap counts accepted presses per calendar day in Europe/Madrid time and resets at local midnight. All timestamps are still stored in UTC.
 

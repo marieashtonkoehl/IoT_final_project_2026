@@ -129,6 +129,34 @@ def test_resend_by_press_id_with_real_influxdb(client, influx_store):
     assert sorted(row.get_value() for row in rows) == sorted([id_a, id_b])
 
 
+def test_settings_with_real_influxdb(client, influx_store):
+    # First use: the start values (conftest: 10 s, cap 5, 3 per plant) are stored, source=env.
+    assert client.get("/settings").json()["source"] == "env"
+    # 3 per plant, at count 0 -> 5 applies at once. Then 2 presses: count 2 of 5.
+    assert client.put("/settings", json={"presses_per_plant": 5, "daily_cap": 40}).status_code == 200
+    assert client.post("/presses", json=make_press("2026-11-20T11:00:00Z")).json()["count"] == 1
+    assert client.post("/presses", json=make_press("2026-11-20T11:00:20Z")).json()["count"] == 2
+    # Change in the middle of the round: stored, but the round keeps 5.
+    assert client.put("/settings", json={"presses_per_plant": 8}).json()["presses_per_plant_active"] == 5
+
+    # Restart: the newest settings point (web, not env) and the round's target come back.
+    storage.use_store(storage.InfluxStore(
+        url=settings.db_url, token=settings.db_token, org=settings.db_org, bucket=influx_store.bucket
+    ))
+    body = client.get("/settings").json()
+    assert (body["cooldown_s"], body["daily_cap"], body["presses_per_plant"]) == (10, 40, 8)
+    assert (body["source"], body["presses_per_plant_active"]) == ("web", 5)
+    status = client.get("/status").json()
+    assert (status["count"], status["presses_per_plant"]) == (2, 5)
+
+    rows = influx_store.query(
+        f"from(bucket: {flux_string(influx_store.bucket)})"
+        " |> range(start: 1970-01-01T00:00:00Z, stop: 2100-01-01T00:00:00Z)"
+        ' |> filter(fn: (r) => r._measurement == "operator_actions")'
+    )
+    assert [row.values["action"] for row in rows] == ["settings_change", "settings_change"]
+
+
 def test_reading_with_real_influxdb(client, influx_store):
     body = {
         "station_id": "deusto-ria-01",

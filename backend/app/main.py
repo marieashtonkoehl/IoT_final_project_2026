@@ -24,7 +24,17 @@ from fastapi.staticfiles import StaticFiles
 
 from app import logging_setup, mqtt, rules, storage
 from app.config import REPO_ROOT, settings
-from app.models import HealthOut, PiStatusOut, PressIn, PressOut, ReadingIn, ReadingOut, StatusOut
+from app.models import (
+    HealthOut,
+    PiStatusOut,
+    PressIn,
+    PressOut,
+    ReadingIn,
+    ReadingOut,
+    SettingsIn,
+    SettingsOut,
+    StatusOut,
+)
 from app.conditions import air_quality_level, pollinator_level
 
 log = logging.getLogger(__name__)
@@ -46,8 +56,9 @@ async def lifespan(app: FastAPI):
 
     Start: connect to the MQTT broker in the background (mqtt.start never
     blocks or crashes, so the back end also starts while the broker is down).
-    No database work at start-up on purpose: the progress count is restored
-    on the first request (see storage.get_progress_count).
+    No database work at start-up on purpose: the settings and the progress
+    count are read on the first request (see storage.get_current_settings
+    and storage.get_progress).
     End: disconnect from the broker, close the database.
     """
     # Here and not at import: runs after uvicorn set up its own loggers,
@@ -200,14 +211,15 @@ def health() -> HealthOut:
     description=(
         "Sent by the device script on every press, with all sensor readings.\n\n"
         "The back end decides if the press counts. Checks, in this order:\n"
-        "1. less than `PRESS_COOLDOWN_SECONDS` since the last accepted press "
-        "→ `cooldown`\n"
-        "2. `DAILY_PRESS_CAP` accepted presses already today (day = midnight to "
+        "1. less than `cooldown_s` since the last accepted press → `cooldown`\n"
+        "2. `daily_cap` accepted presses already today (day = midnight to "
         "midnight Europe/Madrid) → `daily_cap`\n"
         "3. otherwise → `accepted`, and `count` goes up by 1\n\n"
+        "`cooldown_s` and `daily_cap` are the current settings (`GET /settings`).\n\n"
         "Every press (accepted or not) is stored in InfluxDB, measurement `presses`.\n\n"
         "When `count` reaches `presses_per_plant`, the answer shows the full count "
-        "(e.g. 10 of 10) and the count then starts again at 0.\n\n"
+        "(e.g. 10 of 10) and the count then starts again at 0. `presses_per_plant` "
+        "is the target of the current round: a change applies from the next round.\n\n"
         "A press with the same `press_id` as the last accepted press is a "
         "resend by the device (its first try timed out): it gets `accepted` and "
         "the current count again (`presses_per_plant` if it earned the plant). "
@@ -222,6 +234,9 @@ def post_press(press: PressIn) -> PressOut:
     check_station_id(press.station_id)
     check_not_in_future(press.timestamp)
     station_id = press.station_id
+    # Current cooldown / daily cap (#27): from memory, read from the newest
+    # `settings` point on first use. No extra query on a normal press.
+    current = storage.get_current_settings(station_id)
     last_accepted_time = storage.get_last_accepted_time(station_id)
 
     # 0. Duplicate: the device sent the last accepted press again (same
@@ -246,45 +261,52 @@ def post_press(press: PressIn) -> PressOut:
             press_id,
             press.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
         )
-        count = storage.get_progress_count(station_id, settings.presses_per_plant)
+        count, active_target = storage.get_progress(station_id)
         # LED again: if the first try was saved but answered 503, it never
         # got to send_led, and the bar would stay one level behind. Same
         # level the normal path ends with: the count now, so 0 if this press
-        # earned the plant (not the "10 of 10" of the answer below). A level
-        # is absolute, so sending it twice does no harm. Broker down: mqtt
-        # logs it and we still answer 200, like the normal path.
-        mqtt.send_led(count, settings.presses_per_plant)
-        # Count 0 right after an accepted press means THIS press earned the
-        # plant (the count went back to 0 after the unlock). The first
-        # answer said e.g. "10 of 10", so say that again.
-        return PressOut(
-            result="accepted",
-            count=count or settings.presses_per_plant,
-            presses_per_plant=settings.presses_per_plant,
-        )
+        # earned the plant (not the "10 of 10" of the answer below), with the
+        # target of the round in progress now. A level is absolute, so
+        # sending it twice does no harm. Broker down: mqtt logs it and we
+        # still answer 200, like the normal path.
+        mqtt.send_led(count, active_target)
+        # Answer from the stored press itself, so it is exactly the first
+        # answer: e.g. "10 of 10" if this press earned the plant, even if
+        # presses_per_plant was changed since (the count is 0 now and the
+        # next round may have another target).
+        first = storage.get_newest_accepted_progress(station_id)
+        stored_count, stored_target = first if first is not None else (None, None)
+        if stored_target is None:
+            # Press stored before the presses_per_plant field existed: the
+            # old rule (count 0 right after it = it earned the plant).
+            stored_target = active_target
+            stored_count = count or active_target
+        return PressOut(result="accepted", count=stored_count, presses_per_plant=stored_target)
 
     # 1. Gather what the rules need.
-    # TODO(InfluxDB): read the current settings from the newest `settings` point
-    #   instead of the start values from .env.
     start_of_today = rules.start_of_local_day_utc(press.timestamp)
     result = rules.decide_press(
         press_time=press.timestamp,
         last_accepted_time=last_accepted_time,
         accepted_today=storage.count_accepted_since(station_id, start_of_today),
-        cooldown_seconds=settings.press_cooldown_seconds,
-        daily_cap=settings.daily_press_cap,
+        cooldown_seconds=current.cooldown_s,
+        daily_cap=current.daily_cap,
     )
 
     # 2. New progress count (only accepted presses count).
-    count = storage.get_progress_count(station_id, settings.presses_per_plant)
+    #    round_target = presses_per_plant of the round this press belongs
+    #    to. At count 0 this is the current setting, so the first accepted
+    #    press of a round fixes it; later changes wait for the next round.
+    count, round_target = storage.get_progress(station_id)
     if result == "accepted":
         count += 1
 
     # 3. Save the press, accepted or rejected. FIRST save, THEN remember the
     #    new count: if the database is down, this raises (-> 503) and the
-    #    count stays as it was.
+    #    count stays as it was. The round's target is saved with it, so a
+    #    restart knows it (see storage.restore_progress).
     try:
-        storage.save_press(press, result, count)
+        storage.save_press(press, result, count, round_target)
     except storage.StorageUnavailable:
         # A timeout does not prove that nothing was saved: InfluxDB may have
         # written the point anyway. So forget the count in memory; the next
@@ -295,7 +317,7 @@ def post_press(press: PressIn) -> PressOut:
         # manual unlock (#60) covers that.
         storage.forget_progress_count(station_id)
         raise  # -> 503, the device sends the press again
-    storage.set_progress_count(station_id, count)
+    storage.set_progress(station_id, count, round_target)
 
     # Commands are sent AFTER saving: the press is stored first. If the
     # broker is down, mqtt logs a warning and we answer normally (200): the
@@ -303,19 +325,15 @@ def post_press(press: PressIn) -> PressOut:
     # press, or when the device script reports "online": true.
     # Rejected presses (cooldown / daily_cap) send nothing: the level is the same.
     if result == "accepted":
-        mqtt.send_led(count, settings.presses_per_plant)
+        mqtt.send_led(count, round_target)
 
     # 4. Answer, so it still shows the full count (e.g. 10 of 10).
-    answer = PressOut(
-        result=result,
-        count=count,
-        presses_per_plant=settings.presses_per_plant,
-    )
+    answer = PressOut(result=result, count=count, presses_per_plant=round_target)
 
     # 5. Plant reached, then cycle starts again at 0 (after the answer above).
     #    The database keeps progress_count=10 for this press; storage turns
     #    that into 0 when it restores the count after a restart.
-    if rules.is_plant_earned(count, settings.presses_per_plant):
+    if rules.is_plant_earned(count, round_target):
         if not mqtt.send_unlock("target"):
             # ERROR, not warning: the visitor earned a plant, but the cupboard
             # stays closed and the count still goes back to 0 below. An
@@ -325,8 +343,12 @@ def post_press(press: PressIn) -> PressOut:
                 "Use the manual unlock on the web page."
             )
         # TODO(InfluxDB): write a `rewards` point (trigger=target), issue #41.
-        storage.set_progress_count(station_id, 0)
-        mqtt.send_led(0, settings.presses_per_plant)
+        # New round: its target is the CURRENT setting. A presses_per_plant
+        # changed during the round that just ended becomes active here, and
+        # the LED command already tells the device the new max.
+        next_target = storage.get_current_settings(station_id).presses_per_plant
+        storage.set_progress(station_id, 0, next_target)
+        mqtt.send_led(0, next_target)
 
     return answer
 
@@ -363,7 +385,8 @@ def post_reading(reading: ReadingIn) -> ReadingOut:
     summary="Progress toward the next plant and station status",
     description=(
         "Current `count` (accepted presses since the last unlock), "
-        "`presses_per_plant`, and `last_press` (time of the newest accepted "
+        "`presses_per_plant` (target of the current round; a change on the "
+        "settings applies from the next round), and `last_press` (time of the newest accepted "
         "press, or `null`). `presses_today`: accepted presses since local "
         "midnight (Europe/Madrid), the same day as the daily cap. "
         "Correct after a restart too: read from InfluxDB.\n\n"
@@ -383,9 +406,10 @@ def get_status() -> StatusOut:
     # "Today" = since local midnight, like the daily cap in POST /presses.
     # Here the server clock is used (there is no press message to take a time from).
     start_of_today = rules.start_of_local_day_utc(now_utc())
+    count, active_target = storage.get_progress(station_id)
     return StatusOut(
-        count=storage.get_progress_count(station_id, settings.presses_per_plant),
-        presses_per_plant=settings.presses_per_plant,
+        count=count,
+        presses_per_plant=active_target,
         last_press=storage.get_last_accepted_time(station_id),
         presses_today=storage.count_accepted_since(station_id, start_of_today),
         online=station["online"],
@@ -470,6 +494,100 @@ def get_pi_status() -> PiStatusOut:
         cpu_load_1m=latest.get("cpu_load_1m"),
         disk_used_pct=latest.get("disk_used_pct"),
     )
+
+
+# Settings (#27): cooldown, daily cap, presses per plant
+
+# Shown on /docs for both settings endpoints.
+SETTINGS_TEXT = (
+    "Current values = newest point of the InfluxDB measurement `settings`. "
+    "On the very first use the start values from `.env` are stored "
+    "(`source: env`); after that InfluxDB wins and later changes to `.env` "
+    "are ignored.\n\n"
+    "`presses_per_plant` is the stored setting, `presses_per_plant_active` "
+    "the target of the round in progress. A new `presses_per_plant` applies "
+    "from the next round (after the next plant, or right away when the count "
+    "is 0). `cooldown_s` and `daily_cap` apply to the next press.\n\n"
+    # TODO(#60): require the shared login for GET and PUT /settings.
+    "**No login yet (issue #60): anyone who can reach the back end can read "
+    "and change the settings.**"
+)
+
+
+def _settings_out(station_id: str) -> SettingsOut:
+    """The answer of GET and PUT /settings: stored setting + active target."""
+    current = storage.get_current_settings(station_id)
+    _, active_target = storage.get_progress(station_id)
+    return SettingsOut(
+        cooldown_s=current.cooldown_s,
+        daily_cap=current.daily_cap,
+        presses_per_plant=current.presses_per_plant,
+        presses_per_plant_active=active_target,
+        source=current.source,
+        changed_at=current.changed_at,
+    )
+
+
+@app.get(
+    "/settings",
+    response_model=SettingsOut,
+    tags=["web page"],
+    summary="Current settings: cooldown, daily cap, presses per plant",
+    description=SETTINGS_TEXT,
+    responses=DATABASE_DOWN_RESPONSE,
+)
+def get_settings() -> SettingsOut:
+    # TODO(#60): login required.
+    return _settings_out(settings.station_id)
+
+
+@app.put(
+    "/settings",
+    response_model=SettingsOut,
+    tags=["web page"],
+    summary="Change cooldown, daily cap and/or presses per plant",
+    description=(
+        "Send any of the three values; the others stay as they are.\n\n"
+        "Allowed: `cooldown_s` >= 1 (InfluxDB keeps whole seconds, and the "
+        "duplicate check #81 needs accepted presses in different seconds), "
+        "`daily_cap` >= 1, `presses_per_plant` 1 to 10 (the LED bar has 10 "
+        "LEDs). Other values, an unknown field or an empty body → 422, "
+        "nothing stored. A daily cap below today's accepted presses means "
+        "every further press today gets `daily_cap`.\n\n"
+        "Stores a new `settings` point (`source: web`) and an "
+        "`operator_actions` point (`action: settings_change`). Answers with "
+        "the new settings. If the count is 0, a new `presses_per_plant` applies "
+        "right away and the LED bar gets level 0 with the new max.\n\n"
+        + SETTINGS_TEXT
+    ),
+    responses=DATABASE_DOWN_RESPONSE,
+)
+def put_settings(change: SettingsIn) -> SettingsOut:
+    # TODO(#60): login required. Until then anyone on the network can change this.
+    station_id = settings.station_id
+    # Read settings and progress BEFORE writing: both may need the database
+    # (first use). If it is down we answer 503 before anything is stored,
+    # instead of storing the change and then failing.
+    old = storage.get_current_settings(station_id)
+    storage.get_progress(station_id)
+
+    new = storage.change_settings(
+        station_id,
+        cooldown_s=change.cooldown_s,
+        daily_cap=change.daily_cap,
+        presses_per_plant=change.presses_per_plant,
+    )
+
+    answer = _settings_out(station_id)  # from memory now, no query
+    # Count 0 = no round started: the new target is active at once. Tell
+    # the device the new max (issue #28). Level 0 = the bar stays empty.
+    # With count > 0 nothing changes on the bar until the plant is earned;
+    # the LED 0 after that unlock carries the new max (see post_press).
+    if new.presses_per_plant != old.presses_per_plant:
+        count, active_target = storage.get_progress(station_id)
+        if count == 0:
+            mqtt.send_led(0, active_target)
+    return answer
 
 
 # Web page

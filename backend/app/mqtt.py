@@ -233,13 +233,17 @@ def _handle_pi_health(payload: bytes) -> None:
 
 
 def resend_led() -> None:
-    """Send the current progress as LED level (e.g. after the device came online)."""
+    """Send the current progress as LED level (e.g. after the device came online).
+
+    max = target of the round in progress (not a newer setting that only
+    applies from the next round), the same as GET /status shows.
+    """
     try:
-        level = storage.get_progress_count(settings.station_id, settings.presses_per_plant)
+        level, maximum = storage.get_progress(settings.station_id)
     except storage.StorageUnavailable as error:
         log.warning("MQTT: LED level not sent again, count unknown: %s", error)
         return
-    send_led(level, settings.presses_per_plant)
+    send_led(level, maximum)
 
 
 def get_station_status() -> dict:
