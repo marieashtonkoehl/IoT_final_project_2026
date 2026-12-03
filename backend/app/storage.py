@@ -19,9 +19,11 @@ A record is a plain dict, the format the InfluxDB client understands:
      "time": datetime(2026, 11, 20, 11, 42, 5, tzinfo=timezone.utc)}
 """
 
+import logging
 import threading
-from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Dict, List, Optional, Tuple
 
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.exceptions import InfluxDBError
@@ -32,6 +34,8 @@ from urllib3.exceptions import HTTPError
 from app.config import settings
 from app.models import PiHealthIn, PressIn, ReadingIn
 from app.rules import LOCAL_TZ  # the "day" of the daily cap: Europe/Madrid
+
+log = logging.getLogger(__name__)
 
 
 def now_utc() -> datetime:
@@ -70,7 +74,14 @@ INT_FIELDS = {
     "interval_s",
     "count",
     "progress_count",
+    # `presses` (target of the round) and `settings`
+    "presses_per_plant",
+    "cooldown_s",
+    "daily_cap",
 }
+
+# The three editable settings (#27), in the order they are shown.
+SETTINGS_FIELDS = ["cooldown_s", "daily_cap", "presses_per_plant"]
 
 # Sensor values that go to `environment` (from a timed reading).
 ENVIRONMENT_FIELDS = [
@@ -115,16 +126,23 @@ def clean_fields(values: Dict[str, object]) -> Dict[str, object]:
     return fields
 
 
-def press_record(press: PressIn, result: str, progress_count: int) -> dict:
+def press_record(
+    press: PressIn, result: str, progress_count: int, presses_per_plant: int
+) -> dict:
     """The `presses` point for one press. Written for EVERY press,
     accepted or rejected (the `result` tag says which).
 
     progress_count = accepted presses in the cycle after this press. On the
     press that earns a plant this is presses_per_plant (e.g. 10).
+    presses_per_plant = the target of the round this press belongs to. A
+    change on the web page only applies from the next round, so after a
+    restart the back end needs to know the target of the CURRENT round,
+    not the newest setting (see restore_progress).
     """
     values = {name: getattr(press, name) for name in PRESS_SENSOR_FIELDS}
     values["count"] = 1  # always 1, so InfluxDB can sum presses per hour/day
     values["progress_count"] = progress_count
+    values["presses_per_plant"] = presses_per_plant
     fields = clean_fields(values)
     # press_id is a FIELD, not a tag: it is different for every press, and
     # every new tag value starts a new series (one series per press would make
@@ -177,18 +195,65 @@ def pi_status_record(health: PiHealthIn) -> dict:
     }
 
 
-def restore_progress(newest_progress_count: Optional[int], presses_per_plant: int) -> int:
-    """Progress count to start with, from the newest stored press.
+def settings_record(
+    station_id: str, values: Dict[str, int], source: str, time: datetime
+) -> dict:
+    """The `settings` point: always all three values (the newest point is the
+    current setting). source: "env" (start values from .env) or "web"."""
+    return {
+        "measurement": "settings",
+        "tags": {"station_id": station_id, "source": source},
+        "fields": clean_fields({name: values[name] for name in SETTINGS_FIELDS}),
+        "time": time,
+    }
 
-    The press that earns a plant is stored with progress_count =
-    presses_per_plant (e.g. 10), and the cycle then starts again at 0.
-    So a stored value >= presses_per_plant means "start at 0".
+
+def operator_action_record(station_id: str, action: str, detail: str, time: datetime) -> dict:
+    """The `operator_actions` point: what was done and when (not who, the login is shared)."""
+    return {
+        "measurement": "operator_actions",
+        "tags": {"station_id": station_id, "action": action},
+        # Text field, like press_id: not in INT_FIELDS / FLOAT_FIELDS on purpose.
+        "fields": {"detail": detail},
+        "time": time,
+    }
+
+
+@dataclass(frozen=True)
+class CurrentSettings:
+    """The current editable settings of one station (newest `settings` point)."""
+
+    cooldown_s: int
+    daily_cap: int
+    presses_per_plant: int
+    source: str  # "env" or "web"
+    changed_at: datetime  # time of the settings point (UTC)
+
+
+def restore_progress(
+    newest: Optional[Tuple[int, Optional[int]]], current_presses_per_plant: int
+) -> Tuple[int, int]:
+    """(count, target of the round) to start with, from the newest stored press.
+
+    newest = (progress_count, presses_per_plant) of that press, or None if no
+    press is stored yet. Its presses_per_plant is None for presses stored
+    before this field existed: then the current setting is used.
+
+    The press that earns a plant is stored with progress_count equal to its
+    round's presses_per_plant (e.g. 10 of 10), and the next round starts at 0.
+    So progress_count >= the round's target means "new round at 0", and a new
+    round always gets the CURRENT setting.
     """
-    if newest_progress_count is None:  # no press stored yet
-        return 0
-    if newest_progress_count >= presses_per_plant:
-        return 0
-    return newest_progress_count
+    if newest is None:  # no press stored yet
+        return 0, current_presses_per_plant
+    progress_count, round_target = newest
+    if round_target is None:  # old point without the field
+        round_target = current_presses_per_plant
+    # Count 0 (e.g. a rejected press before the first accepted one) means no
+    # round has started yet, so it also gets the current setting.
+    if progress_count == 0 or progress_count >= round_target:
+        return 0, current_presses_per_plant
+    return progress_count, round_target
 
 
 
@@ -227,9 +292,33 @@ class MemoryStore:
     def count_accepted_since(self, station_id: str, since_utc: datetime) -> int:
         return len([r for r in self._presses(station_id, "accepted") if r["time"] >= since_utc])
 
-    def newest_progress_count(self, station_id: str) -> Optional[int]:
-        presses = self._presses(station_id)
-        return presses[-1]["fields"]["progress_count"] if presses else None
+    def newest_press_progress(
+        self, station_id: str, result: Optional[str] = None
+    ) -> Optional[Tuple[int, Optional[int]]]:
+        # Same as the Flux query: (progress_count, presses_per_plant) of the
+        # newest press (optionally only accepted ones). presses_per_plant is
+        # None for old points without it.
+        presses = self._presses(station_id, result)
+        if not presses:
+            return None
+        fields = presses[-1]["fields"]
+        return fields["progress_count"], fields.get("presses_per_plant")
+
+    def newest_settings(self, station_id: str) -> Optional[dict]:
+        points = [
+            r
+            for r in self.records
+            if r["measurement"] == "settings" and r["tags"]["station_id"] == station_id
+        ]
+        if not points:
+            return None
+        # sorted() keeps the write order for equal times, so [-1] is the newest.
+        newest = sorted(points, key=lambda r: r["time"])[-1]
+        return {
+            **newest["fields"],
+            "source": newest["tags"]["source"],
+            "changed_at": newest["time"],
+        }
 
     def latest_environment(self, station_id: str) -> Dict[str, object]:
         latest: Dict[str, object] = {}
@@ -414,13 +503,62 @@ from(bucket: {flux_string(bucket)})
 """
 
 
-def newest_progress_query(bucket: str, station_id: str) -> str:
-    """Query: progress_count of the newest press of the station.
+def newest_progress_query(bucket: str, station_id: str, result: Optional[str] = None) -> str:
+    """Query: progress_count and presses_per_plant of the newest press.
 
-    Newest press of ANY result: a rejected press also carries the
-    current progress_count.
+    result=None: newest press of ANY result (a rejected press also carries
+    the current progress), used to restore the progress after a restart.
+    result="accepted": newest accepted press, used to answer a resent press
+    exactly like the first time (#81).
+
+    Like _newest_row_query, but the newest row PER FIELD (group by _field),
+    so one row for progress_count and one for presses_per_plant. Old points
+    have no presses_per_plant: then that row may come from an older press,
+    so InfluxStore only uses it when its time is the same (same point).
+    `_field` is kept as well; the `result` tag is still dropped.
     """
-    return _newest_row_query(bucket, _presses_filter(station_id, "progress_count"))
+    condition = (
+        f"r._measurement == {flux_string('presses')}"
+        f" and r.station_id == {flux_string(station_id)}"
+        f" and (r._field == {flux_string('progress_count')}"
+        f" or r._field == {flux_string('presses_per_plant')})"
+    )
+    if result is not None:
+        condition += f" and r.result == {flux_string(result)}"
+    return f"""
+from(bucket: {flux_string(bucket)})
+  |> range(start: {flux_time(RANGE_START)}, stop: {flux_time(RANGE_STOP)})
+  |> filter(fn: (r) => {condition})
+  |> last()
+  |> group(columns: ["_field"])
+  |> sort(columns: ["_time"])
+  |> last()
+  |> keep(columns: ["_time", "_field", "_value"])
+"""
+
+
+def newest_settings_query(bucket: str, station_id: str) -> str:
+    """Query: the newest `settings` point of the station (all three values + source).
+
+    There is one series per source (env / web) and field. last() per series,
+    then one table per field, then the newest row of each. Every point holds
+    all three fields, so the three rows come from the same (newest) point.
+    `source` is kept: we need it, and unlike `result` it clashes with nothing.
+    """
+    condition = (
+        f"r._measurement == {flux_string('settings')}"
+        f" and r.station_id == {flux_string(station_id)}"
+    )
+    return f"""
+from(bucket: {flux_string(bucket)})
+  |> range(start: {flux_time(RANGE_START)}, stop: {flux_time(RANGE_STOP)})
+  |> filter(fn: (r) => {condition})
+  |> last()
+  |> group(columns: ["_field"])
+  |> sort(columns: ["_time"])
+  |> last()
+  |> keep(columns: ["_time", "_field", "_value", "source"])
+"""
 
 
 RANGE_DURATIONS = {
@@ -586,9 +724,32 @@ class InfluxStore:
         # No accepted press in that time = no rows at all.
         return int(rows[0].get_value()) if rows else 0
 
-    def newest_progress_count(self, station_id: str) -> Optional[int]:
-        rows = self.query(newest_progress_query(self.bucket, station_id))
-        return int(rows[-1].get_value()) if rows else None
+    def newest_press_progress(
+        self, station_id: str, result: Optional[str] = None
+    ) -> Optional[Tuple[int, Optional[int]]]:
+        rows = self.query(newest_progress_query(self.bucket, station_id, result))
+        by_field = {row.get_field(): row for row in rows}
+        progress = by_field.get("progress_count")
+        if progress is None:  # no press stored yet
+            return None
+        target = by_field.get("presses_per_plant")
+        # Only from the SAME point: an old press without the field would
+        # otherwise get the presses_per_plant of an even older press.
+        if target is None or target.get_time() != progress.get_time():
+            return int(progress.get_value()), None
+        return int(progress.get_value()), int(target.get_value())
+
+    def newest_settings(self, station_id: str) -> Optional[dict]:
+        rows = self.query(newest_settings_query(self.bucket, station_id))
+        if not rows:  # no settings point yet (first start)
+            return None
+        newest = max(rows, key=lambda row: row.get_time())
+        values = {row.get_field(): int(row.get_value()) for row in rows}
+        return {
+            **{name: values[name] for name in SETTINGS_FIELDS},
+            "source": newest.values["source"],
+            "changed_at": newest.get_time().astimezone(timezone.utc),
+        }
 
     def latest_environment(self, station_id: str) -> Dict[str, object]:
         rows = self.query(latest_environment_query(self.bucket, station_id))
@@ -641,9 +802,11 @@ class InfluxStore:
 # The store in use. Created on first use (see _store()), or set by the tests.
 _current_store = None
 
-# Progress count per station, kept in memory while the back end runs.
-# Missing = not restored from the database yet.
-_progress: Dict[str, int] = {}
+# Progress per station, kept in memory while the back end runs:
+# (count, target of the current round). Missing = not restored from the
+# database yet. The target only matters while count > 0: at count 0 no round
+# has started, so the current setting applies (see get_progress).
+_progress: Dict[str, Tuple[int, int]] = {}
 
 # Two threads use _progress: web requests (POST /presses, GET /status) and
 # the MQTT thread (sends the LED level again when the device comes online).
@@ -652,15 +815,28 @@ _progress: Dict[str, int] = {}
 # RLock: the same thread may take it again (get inside a with-block is fine).
 _progress_lock = threading.RLock()
 
+# Current settings per station (newest `settings` point), kept in memory so
+# a normal press needs no extra query. Missing = not read from the database
+# yet. Same two threads as above, so it has its own lock.
+_settings: Dict[str, CurrentSettings] = {}
+_settings_lock = threading.RLock()
+
+# LOCK ORDER: when a function needs both, it takes _settings_lock FIRST and
+# _progress_lock second, never the other way round. (Two threads that each
+# hold one lock and wait for the other would wait forever: a "deadlock".)
+# In practice get_progress reads the settings before it takes _progress_lock.
+
 
 def use_store(store) -> None:
     """Switch to another store (the tests use a fresh MemoryStore per test).
 
-    Also forgets the progress counts, so they are restored from the new
-    store. Like a restart of the back end.
+    Also forgets the progress and the settings in memory, so they are read
+    again from the new store. Like a restart of the back end.
     """
     global _current_store
     _current_store = store
+    with _settings_lock:
+        _settings.clear()
     with _progress_lock:
         _progress.clear()
 
@@ -706,30 +882,140 @@ def count_accepted_since(station_id: str, since_utc: datetime) -> int:
     return _store().count_accepted_since(station_id, since_utc)
 
 
-def get_progress_count(station_id: str, presses_per_plant: int) -> int:
-    """Accepted presses since the last unlock.
+def get_current_settings(station_id: str) -> CurrentSettings:
+    """Cooldown, daily cap and presses per plant in use now (#27).
+
+    Read from the newest `settings` point the first time it is needed, then
+    kept in memory (PUT /settings updates it). InfluxDB wins over .env: the
+    .env start values are only used when the station has NO settings point
+    yet (first start, or an emptied bucket). Then they are written as a
+    point with source=env, so from then on InfluxDB has the current values.
+
+    On first use, not at start-up (like the progress count): the back end
+    still starts while InfluxDB is down. If it is down here, this raises
+    StorageUnavailable (-> 503), nothing is remembered, and the next call
+    tries again.
+    """
+    with _settings_lock:
+        if station_id not in _settings:
+            newest = _store().newest_settings(station_id)
+            if newest is None:
+                newest = {
+                    "cooldown_s": settings.press_cooldown_seconds,
+                    "daily_cap": settings.daily_press_cap,
+                    "presses_per_plant": settings.presses_per_plant,
+                    "source": "env",
+                    # Whole seconds: InfluxDB keeps seconds (WritePrecision.S).
+                    "changed_at": now_utc().replace(microsecond=0),
+                }
+                _store().write(
+                    [settings_record(station_id, newest, "env", newest["changed_at"])]
+                )
+                log.info("No settings stored yet: start values from .env saved %s", newest)
+            _settings[station_id] = CurrentSettings(**newest)
+        return _settings[station_id]
+
+
+def change_settings(
+    station_id: str,
+    cooldown_s: Optional[int] = None,
+    daily_cap: Optional[int] = None,
+    presses_per_plant: Optional[int] = None,
+) -> CurrentSettings:
+    """Store new settings (source=web) and log the change in `operator_actions`.
+
+    None = keep the current value (partial update). The values must already
+    be checked (models.SettingsIn does that). Returns the new settings.
+
+    FIRST write, THEN update memory: if InfluxDB is down this raises
+    (-> 503) and the old settings stay in use.
+    """
+    with _settings_lock:
+        # Held during the write on purpose: a press arriving meanwhile waits
+        # and then gets the new values, never a mix of old and new.
+        old = get_current_settings(station_id)
+        new_values = {
+            "cooldown_s": old.cooldown_s if cooldown_s is None else cooldown_s,
+            "daily_cap": old.daily_cap if daily_cap is None else daily_cap,
+            "presses_per_plant": (
+                old.presses_per_plant if presses_per_plant is None else presses_per_plant
+            ),
+        }
+        # At least 1 s after the previous point. Why: the env point and a web
+        # point are in different series (tag source). If both had the same
+        # second (e.g. the very first request is a PUT), "newest" would be a
+        # tie and the env values could win after a restart.
+        time = max(now_utc().replace(microsecond=0), old.changed_at + timedelta(seconds=1))
+        detail = _change_detail(old, new_values)
+        # ONE write with both points: either both are stored or neither.
+        _store().write([
+            settings_record(station_id, new_values, "web", time),
+            operator_action_record(station_id, "settings_change", detail, time),
+        ])
+        new = CurrentSettings(**new_values, source="web", changed_at=time)
+        _settings[station_id] = new
+    log.info("Settings changed on the web page: %s", detail)
+    return new
+
+
+def _change_detail(old: CurrentSettings, new_values: Dict[str, int]) -> str:
+    """Text for operator_actions, e.g. "cooldown_s=60 (was 300), daily_cap=40 (was 50)"."""
+    changes = [
+        f"{name}={new_values[name]} (was {getattr(old, name)})"
+        for name in SETTINGS_FIELDS
+        if new_values[name] != getattr(old, name)
+    ]
+    return ", ".join(changes) if changes else "no change"
+
+
+def get_progress(station_id: str) -> Tuple[int, int]:
+    """(count, presses_per_plant of the current round).
+
+    count = accepted presses since the last unlock. The target of a round is
+    fixed when its first press is accepted: a change on the web page applies
+    from the NEXT round, never in the middle of one (visitors would see the
+    bar jump). At count 0 no round has started, so the current setting is
+    the target.
 
     Restored from the newest stored press the first time it is needed (not at
     start-up): if the Pi starts the back end before InfluxDB is ready, the
     back end still starts, and the count is restored on the first request.
     """
+    # Settings FIRST, outside the progress lock (see LOCK ORDER above).
+    current = get_current_settings(station_id).presses_per_plant
     with _progress_lock:
         if station_id not in _progress:
             # If InfluxDB is down this raises, nothing is remembered, and the
             # next call tries again.
-            newest = _store().newest_progress_count(station_id)
-            _progress[station_id] = restore_progress(newest, presses_per_plant)
-        return _progress[station_id]
+            newest = _store().newest_press_progress(station_id)
+            _progress[station_id] = restore_progress(newest, current)
+        count, round_target = _progress[station_id]
+    return count, (round_target if count > 0 else current)
 
 
-def set_progress_count(station_id: str, count: int) -> None:
-    """Remember a new progress count (e.g. +1, or 0 after an unlock).
+def get_progress_count(station_id: str) -> int:
+    """Accepted presses since the last unlock (see get_progress)."""
+    return get_progress(station_id)[0]
 
-    Only in memory: the database already has it as progress_count of the
-    press that was just saved.
+
+def set_progress(station_id: str, count: int, round_target: int) -> None:
+    """Remember a new progress (e.g. +1, or 0 after an unlock) and the round's target.
+
+    Only in memory: the database already has both in the press that was
+    just saved.
     """
     with _progress_lock:
-        _progress[station_id] = count
+        _progress[station_id] = (count, round_target)
+
+
+def get_newest_accepted_progress(station_id: str) -> Optional[Tuple[int, Optional[int]]]:
+    """(progress_count, presses_per_plant) stored with the newest accepted press.
+
+    Used to answer a resent press exactly like the first time (#81), also
+    when the settings changed in between. presses_per_plant is None for
+    presses stored before this field existed.
+    """
+    return _store().newest_press_progress(station_id, "accepted")
 
 
 def forget_progress_count(station_id: str) -> None:
@@ -744,9 +1030,12 @@ def forget_progress_count(station_id: str) -> None:
         _progress.pop(station_id, None)
 
 
-def save_press(press: PressIn, result: str, progress_count: int) -> None:
-    """Write one press (accepted or rejected) to `presses`."""
-    _store().write([press_record(press, result, progress_count)])
+def save_press(press: PressIn, result: str, progress_count: int, presses_per_plant: int) -> None:
+    """Write one press (accepted or rejected) to `presses`.
+
+    presses_per_plant = target of the round this press belongs to.
+    """
+    _store().write([press_record(press, result, progress_count, presses_per_plant)])
 
 
 def save_reading(reading: ReadingIn) -> None:

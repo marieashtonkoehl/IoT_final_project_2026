@@ -3,10 +3,12 @@
 `.env` is never committed (see CONTRIBUTING.md § 8). Copy `.env.example`
 to `.env` and fill it in. If a value is missing, the default below is used.
 
-The press rule values (cooldown, daily cap, presses per plant) are
-*start* values. Later (issue #27) current values will come from newest
-point in `settings` measurement, and `.env` will only be used on the very
-first start.
+The press rule values (cooldown, daily cap, presses per plant) are only
+*start* values (issue #27). The current values come from the newest point
+of the InfluxDB measurement `settings` (changed with PUT /settings). `.env`
+is only used when there is no settings point yet (very first start, or an
+emptied bucket); then storage.get_current_settings stores these values with
+source=env. Changing them in `.env` later has no effect: InfluxDB wins.
 """
 
 import os
@@ -44,6 +46,7 @@ class Settings:
     """All settings the back end needs, in one object."""
 
     station_id: str
+    # Start values only (see above). Use storage.get_current_settings() for the current ones.
     press_cooldown_seconds: int  # min. time between two accepted presses
     daily_press_cap: int  # max. accepted presses per day (Europe/Madrid)
     presses_per_plant: int  # accepted presses needed to unlock one plant

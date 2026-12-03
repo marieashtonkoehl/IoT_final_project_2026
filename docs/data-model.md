@@ -57,10 +57,11 @@ Response:
 { "result": "accepted", "count": 7, "presses_per_plant": 10 }
 ```
 
-- The device does not decide if the press counts. The back end applies cooldown and daily cap.
+- The device does not decide if the press counts. The back end applies cooldown and daily cap (current values from `settings`, see below).
+- `presses_per_plant` is the target of the current round. A changed setting applies from the next round (see `settings`).
 - At night (light below `NIGHT_LIGHT_PCT`, #57) the device sends no presses at all.
 - `result` is one of `accepted`, `cooldown`, `daily_cap`.
-- `press_id` is a UUID the device creates for every press. When the device sends a press again because its first try timed out (#81), it must keep the same `press_id`. A press with the same `press_id` as the last accepted press is treated as that resend: it gets `accepted` and the current count again (`presses_per_plant` if that press earned the plant). Nothing is stored, the count does not change, and no unlock is sent; only the LED level is sent again (the current level, so 0 if that press earned the plant). A press without `press_id` (optional, e.g. old device code or curl) is never treated as a resend and goes through the normal rules. A resent rejected press is still stored twice, which only affects statistics. If saving the first try failed with 503 but InfluxDB had written the point anyway, and that press earned a plant, the unlock is not sent: use the manual unlock (#60).
+- `press_id` is a UUID the device creates for every press. When the device sends a press again because its first try timed out (#81), it must keep the same `press_id`. A press with the same `press_id` as the last accepted press is treated as that resend: it gets the same answer as the first time, taken from the stored press (`progress_count` and `presses_per_plant`, so e.g. 10 of 10 if that press earned the plant, also when the setting changed since). Nothing is stored, the count does not change, and no unlock is sent; only the LED level is sent again (the current level, so 0 if that press earned the plant). A press without `press_id` (optional, e.g. old device code or curl) is never treated as a resend and goes through the normal rules. A resent rejected press is still stored twice, which only affects statistics. If saving the first try failed with 503 but InfluxDB had written the point anyway, and that press earned a plant, the unlock is not sent: use the manual unlock (#60).
 - `tvoc_ppb` and `eco2_ppm` are the latest SGP30 values (see below).
 
 ### Timed sensor reading: `POST /readings`
@@ -166,9 +167,9 @@ InfluxDB 2, in Docker on the Pi. It is the only database.
 
 | Measurement | Tags | Fields (type, unit) | Written when |
 |---|---|---|---|
-| `presses` | `station_id`, `result` (`accepted` / `cooldown` / `daily_cap`) | `count` (int, always 1)<br/>`progress_count` (int, accepted presses in current cycle after this press)<br/>`press_id` (string, UUID from the device; a field, not a tag, because it is unique per press; missing if the device sent none)<br/>`temperature_c` (float, °C)<br/>`humidity_pct` (float, %)<br/>`light_pct` (float, %)<br/>`pressure_hpa` (float, hPa)<br/>`soil_moisture_pct` (float, %)<br/>`tvoc_ppb` (int, ppb)<br/>`eco2_ppm` (int, ppm)<br/>`motion_count_10min` (int, count) | Every press, accepted or rejected |
+| `presses` | `station_id`, `result` (`accepted` / `cooldown` / `daily_cap`) | `count` (int, always 1)<br/>`progress_count` (int, accepted presses in current cycle after this press)<br/>`presses_per_plant` (int, target of the round this press belongs to; missing in points stored before #27)<br/>`press_id` (string, UUID from the device; a field, not a tag, because it is unique per press; missing if the device sent none)<br/>`temperature_c` (float, °C)<br/>`humidity_pct` (float, %)<br/>`light_pct` (float, %)<br/>`pressure_hpa` (float, hPa)<br/>`soil_moisture_pct` (float, %)<br/>`tvoc_ppb` (int, ppb)<br/>`eco2_ppm` (int, ppm)<br/>`motion_count_10min` (int, count) | Every press, accepted or rejected |
 
-- On start, the back end restores the current progress from `progress_count` of the newest `presses` point. The press that earns a plant is stored with `progress_count` = `presses_per_plant` (e.g. 10), so a restored value `>= presses_per_plant` means the new cycle starts at 0.
+- On start (first request), the back end restores the current progress from the newest `presses` point: `progress_count` and its `presses_per_plant`. The press that earns a plant is stored with `progress_count` = `presses_per_plant` (e.g. 10 of 10), so `progress_count >= presses_per_plant` (or 0) means a new round at 0 with the current setting. Otherwise the round goes on with its own `presses_per_plant`, even if the setting was changed since. A point without `presses_per_plant` (stored before #27) is compared with the current setting.
 - The daily cap counts `accepted` presses since midnight Europe/Madrid (the query converts that local midnight to UTC).
 - A sensor value that was `null` in the JSON is missing from the point (see general rules).
 - The tag `result` has the same name as the `result` column InfluxDB adds to every query answer. So the back end's queries end with `|> keep(columns: ["_time", "_value"])` and the tag never reaches the answer (otherwise: a "duplicated names" warning on every query, and `record.values["result"]` is ambiguous). To read the tag in Python, rename it in Flux first (e.g. `|> rename(columns: {result: "press_result"})`) and keep the new name, or use `record.row`.
@@ -204,13 +205,17 @@ InfluxDB 2, in Docker on the Pi. It is the only database.
 | `settings` | `station_id`, `source` (`env` / `web`) | `cooldown_s` (int, seconds)<br/>`daily_cap` (int, presses per day)<br/>`presses_per_plant` (int, count) | On first start (start values from `.env`, `source=env`) and on every change on the web page (`source=web`) |
 
 - Each point holds all three values. The newest point is the current setting.
-- Each change is also logged in `operator_actions`.
+- InfluxDB wins over `.env`: the `.env` start values are written only when the station has no `settings` point yet (first use after the very first start, or an emptied bucket). Changing them in `.env` later has no effect.
+- The back end keeps the current settings in memory and reads them once, on the first request (not at start-up, so it also starts while InfluxDB is down).
+- A new point is always at least 1 s after the previous one, so the newest point is never a tie between the `env` and `web` series.
+- `cooldown_s` and `daily_cap` apply to the next press. `presses_per_plant` applies from the next round: right away when the count is 0, otherwise after the next plant. `GET /settings` shows both the setting (`presses_per_plant`) and the target of the current round (`presses_per_plant_active`).
+- Each change is also logged in `operator_actions` (same time as the `settings` point).
 
 ### `operator_actions`
 
 | Measurement | Tags | Fields (type, unit) | Written when |
 |---|---|---|---|
-| `operator_actions` | `station_id`, `action` (`login` / `login_failed` / `settings_change` / `manual_unlock`) | `detail` (string, e.g. the changed values) | Every action on the web page |
+| `operator_actions` | `station_id`, `action` (`login` / `login_failed` / `settings_change` / `manual_unlock`) | `detail` (string, e.g. the changed values: `cooldown_s=60 (was 300), presses_per_plant=5 (was 10)`) | Every action on the web page |
 
 - Records what and when only. There is one shared login, so there is no "who".
 - Possible next step: separate accounts per person, then a `user` tag could be added.
@@ -220,7 +225,7 @@ Station status (online, locker state) is not stored in InfluxDB. The broker keep
 Example in InfluxDB line protocol (one accepted press):
 
 ```
-presses,station_id=deusto-ria-01,result=accepted count=1i,progress_count=7i,temperature_c=17.4,humidity_pct=62.0,light_pct=71.3,pressure_hpa=1016.8,soil_moisture_pct=38.5,tvoc_ppb=120i,eco2_ppm=450i,motion_count_10min=14i 1795174925000000000
+presses,station_id=deusto-ria-01,result=accepted count=1i,progress_count=7i,presses_per_plant=10i,temperature_c=17.4,humidity_pct=62.0,light_pct=71.3,pressure_hpa=1016.8,soil_moisture_pct=38.5,tvoc_ppb=120i,eco2_ppm=450i,motion_count_10min=14i 1795174925000000000
 ```
 
 Not yet defined: external weather and air quality data (issues #36, #47), edge AI anomaly flags (issue #48).
