@@ -1,6 +1,6 @@
 """Tests for the good / fair / poor levels. Run from backend/:  python -m pytest -q"""
 
-from app.conditions import pollinator_level, air_quality_level
+from app.conditions import pollinator_level, air_quality_level, soil_is_dry
 
 
 def test_pollinator():
@@ -57,7 +57,7 @@ def test_conditions_endpoint(client):
     response = client.get("/conditions")
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"readings", "pollinator_conditions", "air_quality"}
+    assert set(body) == {"readings", "pollinator_conditions", "air_quality", "soil_dry"}
     # Wrong key names (not as in docs/data-model.md) would give "unknown".
     assert body["pollinator_conditions"] != "unknown"
     assert body["air_quality"] != "unknown"
@@ -70,3 +70,23 @@ def test_conditions_without_readings_are_unknown(client):
     body = client.get("/conditions").json()
     assert body["readings"] == {}
     assert body["pollinator_conditions"] == "unknown"
+
+
+def test_soil_is_dry():
+    assert soil_is_dry(12.0, 20) is True       # dry: please water
+    assert soil_is_dry(19.9, 20) is True
+    assert soil_is_dry(20.0, 20) is False      # exactly at the limit: still ok
+    assert soil_is_dry(45.0, 20) is False
+    assert soil_is_dry(None, 20) is None       # no value: no reminder
+
+
+def test_conditions_endpoint_soil_dry(client):
+    client.post("/readings", json={
+        "station_id": "deusto-ria-01", "timestamp": "2026-11-20T11:45:00Z",
+        "soil_moisture_pct": 5.0,
+    })
+    assert client.get("/conditions").json()["soil_dry"] is True
+
+
+def test_conditions_without_soil_value_is_null(client):
+    assert client.get("/conditions").json()["soil_dry"] is None
