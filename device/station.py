@@ -20,6 +20,11 @@ deploy/pollinator-device.service). It:
 - night mode (#57): when the light sensor stays below NIGHT_LIGHT_PCT, the
   LED bar and the button LED stay off and presses are ignored (not sent).
   Timed readings go on as usual.
+- offline buffer (#83): every press and reading is first saved in a CSV file
+  (OFFLINE_BUFFER_FILE) and only removed after the back end answered. If the
+  back end can't be reached, they wait there (also over a restart) and are
+  sent later, oldest first, with their original timestamp. Meanwhile the LED
+  bar shows an error pattern.
 
 The device script does NOT decide anything about cooldown, daily cap or
 plants: the back end does (backend/app/rules.py) and later sends commands
@@ -51,6 +56,7 @@ from dotenv import load_dotenv
 from smbus2 import SMBus
 
 import sensors
+from offline_buffer import OfflineBuffer
 
 # Settings (.env)
 
@@ -88,6 +94,11 @@ INTERVALS = {
 # station (e.g. wall at 250 cm -> 150). Empty = 100.
 ULTRASONIC_DETECT_CM = env_int("ULTRASONIC_DETECT_CM", 100)
 
+# Offline buffer (#83): CSV file for presses and readings that are not sent yet.
+# Empty = data/offline_buffer.csv. A relative path counts from the repo root.
+OFFLINE_BUFFER_FILE = REPO_ROOT / (os.getenv("OFFLINE_BUFFER_FILE", "").strip()
+                                   or "data/offline_buffer.csv")
+
 # Night mode (#57): below this light value (light_pct, %) it is night. LEDs off,
 # presses ignored. Empty = 10 (same "dark" limit as backend/app/conditions.py).
 # 0 = night mode off (e.g. for a demo in a dark room).
@@ -105,7 +116,7 @@ US_SETUP_READINGS = 50   # measurements (~3 s) for the "free distance" log line 
 US_FAIL_READINGS = 50    # no echo this many times in a row (~3 s) = sensor not working
 HTTP_TIMEOUT = 5         # seconds to wait for the back end
 RETRY_DELAY = 5          # seconds between tries while the back end is down
-BUFFER_MAX = 1000        # messages kept while the back end is down
+BUFFER_MAX = 1000        # messages kept while the back end is down (~8 h of readings)
 DEBOUNCE = 0.05          # seconds: button changes closer together are contact bounce
 
 STATUS_TOPIC = f"pollinator/{STATION_ID}/status"
@@ -114,6 +125,8 @@ MQTT_CLIENT_ID = "pollinator-device"   # docs/data-model.md (MQTT section)
 
 FULL_HOLD = 3.0          # seconds the full bar is shown when a plant is earned
 REJECT_BLINK_MAX_AGE = 10  # s: only blink for a rejected press that just happened
+OFFLINE_BLINK = 0.5      # s per step of the offline pattern (#83)
+OFFLINE_PATTERNS = (0b0101010101, 0b1010101010)   # every second LED, alternating
 
 NIGHT_CHECK_EVERY = 10   # seconds between two light checks for the night mode
 NIGHT_CONFIRM = 3        # checks in a row needed to switch (a shadow doesn't switch it)
@@ -438,45 +451,67 @@ def read_adc_value(hw, read_fn, name):
 class ApiSender:
     """Sends messages to the back end in a background thread, in order.
 
-    If the back end is not reachable, messages wait in memory and are sent
-    later (with their original timestamp). The buffer is lost on restart.
+    Every message is first saved in the offline buffer (CSV file, #83) and
+    only removed after the back end answered: 200, or a rejection like 422
+    or a cooldown. On a timeout, a connection error or a 503 it stays in the
+    file and is sent again later, with its original timestamp. So nothing is
+    lost while the back end is down, also not over a restart.
     """
 
-    def __init__(self, on_rejected=None):
-        self.buffer = deque()
+    def __init__(self, buffer, on_rejected=None, on_waiting=None):
+        self.buffer = buffer             # offline_buffer.OfflineBuffer, already loaded
         self.cond = threading.Condition()
         self.session = requests.Session()
-        self.offline = False
+        self.offline = False             # back end not reachable (for the log)
+        self.waiting = False             # a send failed and the buffer is not empty yet
         self.on_rejected = on_rejected   # called when a fresh press is rejected (#28)
+        self.on_waiting = on_waiting     # called with True / False: LED error pattern (#83)
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
 
     def send(self, path, body):
         with self.cond:
-            if len(self.buffer) >= BUFFER_MAX:
-                self.buffer.popleft()
-                log.warning("Buffer full: dropped the oldest waiting message.")
-            self.buffer.append((path, body))
+            if self.buffer.add(path, body):
+                log.warning("Offline buffer full (%d): dropped the oldest waiting message.",
+                            BUFFER_MAX)
             self.cond.notify()
+
+    def waiting_count(self):
+        with self.cond:
+            return len(self.buffer)
 
     def _run(self):
         while True:
             with self.cond:
-                while not self.buffer:
+                while not len(self.buffer):
                     self.cond.wait()
-                item = self.buffer[0]
+                item = self.buffer.first()
             try:
                 done = self._post(*item)
             except Exception:
                 log.exception("Unexpected error while sending %s, retrying.", item[0])
                 done = False
             if not done:
+                self._set_waiting(True)
                 time.sleep(RETRY_DELAY)
                 continue
             with self.cond:
-                if self.buffer and self.buffer[0] is item:
-                    self.buffer.popleft()
+                self.buffer.remove_first(item)   # only now, after the answer
+                empty = not len(self.buffer)
+            if empty:
+                self._set_waiting(False)
+
+    def _set_waiting(self, waiting):
+        """Error pattern on the LED bar from the first failed send until the
+        buffer is empty again (#83)."""
+        if waiting == self.waiting:
+            return
+        self.waiting = waiting
+        if not waiting:
+            log.info("All waiting messages sent.")
+        if self.on_waiting:
+            self.on_waiting(waiting)
 
     def _rejected(self, timestamp):
         """Blink the LED bar for a rejected press, but only if it just happened.
@@ -504,7 +539,7 @@ class ApiSender:
         if self.offline:
             self.offline = False
             log.info("Back end reachable again. Sending %d waiting message(s).",
-                     len(self.buffer))
+                     self.waiting_count())
 
         if response.status_code == 503:           # database down: try again later
             log.warning("%s: back end busy (503), retrying.", path)
@@ -553,6 +588,8 @@ class LedBarController:
         self._thread = None
         self._blink_waiting = threading.Event()   # a blink is already in the queue
         self.night = False           # night mode (#57): bar stays off
+        self.offline = False         # offline (#83): error pattern instead of the level
+        self._pattern_step = 0
 
     def start(self):
         if self.bar is None:
@@ -585,6 +622,13 @@ class LedBarController:
             return
         self.events.put(("night", night))
 
+    def set_offline(self, offline):
+        """Back end not reachable / messages waiting (#83): error pattern on / off.
+        The level from the back end is still remembered and shown again after."""
+        if self.bar is None:
+            return
+        self.events.put(("offline", offline))
+
     def stop(self):
         if self._thread is None:
             return
@@ -593,31 +637,57 @@ class LedBarController:
 
     def _run(self):
         while True:
-            event = self.events.get()
+            # Offline (and not night): wake up every OFFLINE_BLINK s for the
+            # next step of the error pattern, otherwise wait for an event.
+            animating = self.offline and not self.night
+            try:
+                event = self.events.get(timeout=OFFLINE_BLINK if animating else None)
+            except queue.Empty:
+                event = ("pattern",)
             try:
                 if event[0] == "stop":
                     self.bar.show(0)
                     return
-                if event[0] == "night":
+                if event[0] == "pattern":
+                    self._show_pattern()
+                elif event[0] == "offline":
+                    self.offline = event[1]
+                    self._refresh()
+                elif event[0] == "night":
                     self.night = event[1]
-                    self.bar.show(0 if self.night else self._current())
+                    self._refresh()
                 elif event[0] == "level":
                     _, self.level, self.maximum = event
-                    if self.night:
-                        pass                # remembered, shown again in the morning
+                    if self.night or self.offline:
+                        pass                # remembered, shown again later
                     elif self.maximum > 0 and self.level >= self.maximum:
                         self._plant_earned()
                     else:
                         self.bar.show(sensors.segments_for(self.level, self.maximum))
                 elif event[0] == "reject":
                     self._blink_waiting.clear()
-                    if not self.night:
+                    if not self.night and not self.offline:
                         self._blink()
             except Exception:
                 log.exception("LED bar error, ignored")
 
     def _current(self):
         return sensors.segments_for(self.level, self.maximum)
+
+    def _refresh(self):
+        """Show what fits the current mode: night = off, offline = pattern, else the level."""
+        if self.night:
+            self.bar.show(0)
+        elif self.offline:
+            self._show_pattern()
+        else:
+            self.bar.show(self._current())
+
+    def _show_pattern(self):
+        """Offline error pattern (#83): every second LED, switching every OFFLINE_BLINK s.
+        Looks different from a level, the reject blink and the plant blink."""
+        self.bar.show_mask(OFFLINE_PATTERNS[self._pattern_step % 2])
+        self._pattern_step += 1
 
     def _plant_earned(self):
         """Full bar, blinking, held for FULL_HOLD seconds.
@@ -779,7 +849,12 @@ def main():
     hw = Hardware()
     led = LedBarController(hw.bar)
     led.start()
-    sender = ApiSender(on_rejected=led.blink_rejected)
+    buffer = OfflineBuffer(OFFLINE_BUFFER_FILE, BUFFER_MAX)
+    waiting = buffer.load()
+    if waiting:
+        log.info("Offline buffer: %d message(s) from before the restart, sending them first.",
+                 waiting)
+    sender = ApiSender(buffer, on_rejected=led.blink_rejected, on_waiting=led.set_offline)
     sender.start()
     status = StatusPublisher(on_led=led.set_level)
     status.start()
@@ -898,9 +973,10 @@ def main():
         status.stop()
         led.stop()
         hw.close()
-        waiting = len(sender.buffer)
+        waiting = sender.waiting_count()
         if waiting:
-            log.warning("%d message(s) were not sent yet and are lost.", waiting)
+            log.info("%d message(s) not sent yet: kept in %s, sent after the next start.",
+                     waiting, OFFLINE_BUFFER_FILE)
         log.info("Stopped.")
 
 

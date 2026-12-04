@@ -217,9 +217,17 @@ class LedBar:
     def show(self, segments):
         """Light the first `segments` LEDs (0..10)."""
         segments = max(0, min(BAR_SEGMENTS, segments))
+        self.show_mask((1 << segments) - 1)
+
+    def show_mask(self, mask):
+        """Light the LEDs whose bit is set in `mask` (#83).
+
+        Bit 0 = the first LED (the one show(1) lights), bit 9 = the last one.
+        E.g. 0b0101010101 = every second LED.
+        """
         self._send16(0x0000)                       # command word
         for i in range(BAR_SEGMENTS):
-            self._send16(0xFF if i < segments else 0x00)
+            self._send16(0xFF if mask >> i & 1 else 0x00)
         self._send16(0x0000)                       # 2 unused channels
         self._send16(0x0000)
         self._latch()
