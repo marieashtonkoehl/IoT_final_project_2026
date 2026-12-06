@@ -217,7 +217,9 @@ def health() -> HealthOut:
         "3. otherwise → `accepted`, and `count` goes up by 1\n\n"
         "`cooldown_s` and `daily_cap` are the current settings (`GET /settings`).\n\n"
         "Every press (accepted or not) is stored in InfluxDB, measurement `presses`.\n\n"
-        "When `count` reaches `presses_per_plant`, the answer shows the full count "
+        "When `count` reaches `presses_per_plant`, the back end sends the unlock "
+        "command (MQTT `cmd/unlock`) and stores a `rewards` point "
+        "(`trigger: target`). The answer shows the full count "
         "(e.g. 10 of 10) and the count then starts again at 0. `presses_per_plant` "
         "is the target of the current round: a change applies from the next round.\n\n"
         "A press with the same `press_id` as the last accepted press is a "
@@ -334,7 +336,18 @@ def post_press(press: PressIn) -> PressOut:
     #    The database keeps progress_count=10 for this press; storage turns
     #    that into 0 when it restores the count after a restart.
     if rules.is_plant_earned(count, round_target):
-        if not mqtt.send_unlock("target"):
+        if mqtt.send_unlock("target"):
+            # A `rewards` point for every unlock command SENT (#41), so none
+            # when the broker is down (no unlock happened). count is the full
+            # count of the round that just ended (e.g. 10 of 10).
+            try:
+                storage.save_reward(station_id, "target", count, round_target)
+            except storage.StorageUnavailable as error:
+                # The press is stored and the cupboard opens: only the
+                # statistics miss this plant. So log it and answer 200, never
+                # a 503 (the device would send the press again).
+                log.error("Unlock sent but rewards point not saved: %s", error)
+        else:
             # ERROR, not warning: the visitor earned a plant, but the cupboard
             # stays closed and the count still goes back to 0 below. An
             # operator can open it with the manual unlock (web page, #60).
@@ -342,7 +355,6 @@ def post_press(press: PressIn) -> PressOut:
                 "Plant earned but unlock not sent: broker not connected. "
                 "Use the manual unlock on the web page."
             )
-        # TODO(InfluxDB): write a `rewards` point (trigger=target), issue #41.
         # New round: its target is the CURRENT setting. A presses_per_plant
         # changed during the round that just ended becomes active here, and
         # the LED command already tells the device the new max.
