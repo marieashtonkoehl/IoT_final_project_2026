@@ -35,6 +35,8 @@ from app.models import (
     SettingsOut,
     StatusOut,
 )
+
+from app.air_quality import get_official_air_quality
 from app.conditions import air_quality_level, pollinator_level, soil_is_dry
 
 log = logging.getLogger(__name__)
@@ -499,6 +501,24 @@ def get_pi_status() -> PiStatusOut:
         disk_used_pct=latest.get("disk_used_pct"),
     )
 
+@app.get(
+    "/air-quality",
+    tags=["web page"],
+    summary="Official outdoor air quality near Deusto (Open Data Euskadi)",
+    description=(
+        "Latest hourly official air quality reading for the configured station "
+        "(default `60` / `MAZARREDO` near Deusto), cached in memory and "
+        "non-blocking when the upstream API is unavailable or slow.\n\n"
+        "Official outdoor data (hourly publication with ~2-3 h delay) is not "
+        "directly comparable to the indoor sensor."
+    ),
+)
+def get_air_quality() -> dict:
+    return get_official_air_quality(
+        url=getattr(settings, "official_aq_url", None),
+        station=getattr(settings, "official_aq_station", None),
+        cache_seconds=getattr(settings, "aq_cache_seconds", None),
+    )
 
 # Settings (#27): cooldown, daily cap, presses per plant
 
