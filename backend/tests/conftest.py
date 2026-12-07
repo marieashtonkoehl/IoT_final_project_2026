@@ -20,6 +20,9 @@ os.environ["PRESS_COOLDOWN_SECONDS"] = "10"
 os.environ["DAILY_PRESS_CAP"] = "5"
 os.environ["PRESSES_PER_PLANT"] = "3"
 os.environ["MAX_FUTURE_SKEW_SECONDS"] = "300"
+# Large: the test presses are days older than TEST_NOW and must still unlock.
+# test_rewards.py sets a small value for the late-press tests.
+os.environ["MAX_UNLOCK_DELAY_SECONDS"] = "10000000"
 
 import json  # noqa: E402  (imports after the settings on purpose)
 from datetime import datetime, timezone  # noqa: E402

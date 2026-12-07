@@ -5,12 +5,14 @@ In the tests PRESSES_PER_PLANT is 3 (conftest.py), so the 3rd accepted
 press earns a plant. Presses are 20 s apart (cooldown is 10 s).
 """
 
+import dataclasses
 import logging
+from datetime import timedelta
 
 import pytest
 from influxdb_client import Point, WritePrecision
 
-from app import storage
+from app import main, storage
 from conftest import TEST_NOW, make_press, stored, utc
 
 # Three presses that earn one plant (presses_per_plant = 3 in the tests).
@@ -136,3 +138,42 @@ def test_resend_of_plant_press_writes_no_second_reward(client, store):
     assert again.json()["count"] == 3
 
     assert len(stored(store, "rewards")) == 1
+
+
+
+# Late press (offline buffer, #83)
+
+
+def press_arrives_after(clock, monkeypatch, seconds):
+    """Real limit of 120 s (conftest sets a large one), and the server clock
+    `seconds` after the press that earns the plant."""
+    monkeypatch.setattr(main, "settings", dataclasses.replace(main.settings, max_unlock_delay_seconds=120))
+    clock["now"] = utc(ONE_PLANT[2]) + timedelta(seconds=seconds)
+
+
+def test_late_plant_press_sends_no_unlock(client, store, broker, clock, monkeypatch, caplog):
+    press_arrives_after(clock, monkeypatch, 600)  # 10 minutes old
+
+    with caplog.at_level(logging.WARNING):
+        answers = earn_one_plant(client)
+
+    assert answers[-1].json() == {"result": "accepted", "count": 3, "presses_per_plant": 3}
+    assert "unlock" not in [c[0] for c in broker.commands()]
+    assert stored(store, "rewards") == []
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "Plant earned by a press 600 s old (sent late)" in warnings[0].getMessage()
+    # The new round still starts: LED 0, count back to 0.
+    assert broker.commands()[-1][0] == "led"
+    assert broker.commands()[-1][1]["level"] == 0
+    assert client.get("/status").json()["count"] == 0
+
+
+def test_plant_press_just_under_limit_still_unlocks(client, store, broker, clock, monkeypatch):
+    press_arrives_after(clock, monkeypatch, 60)
+
+    earn_one_plant(client)
+
+    assert [c[0] for c in broker.commands()].count("unlock") == 1
+    [reward] = stored(store, "rewards")
+    assert reward["fields"] == {"presses_in_cycle": 3, "presses_per_plant": 3}

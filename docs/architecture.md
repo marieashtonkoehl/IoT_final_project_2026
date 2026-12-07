@@ -132,7 +132,7 @@ Used by the web page (login required, except `/health`):
 7. The back end answers with the result and the progress (`count` = accepted presses since the last unlock).
 8. If the press was accepted, the back end publishes an LED command (`cmd/led`, QoS 1) with the new level. The device script sets the LED bar.
 9. If `count` reaches `presses_per_plant` of the current round (fixed when the round's first press is accepted):
-   1. The back end publishes an unlock command (`cmd/unlock`, QoS 1) and writes a `rewards` point (`trigger=target`).
+   1. The back end publishes an unlock command (`cmd/unlock`, QoS 1) and writes a `rewards` point (`trigger=target`). Not if the press is older than `MAX_UNLOCK_DELAY_SECONDS` (default 120, sent late from the offline buffer): the visitor has left, so no unlock and no `rewards` point.
    2. The back end resets the count to 0 and publishes an LED command with level 0. The new round gets the current `presses_per_plant` setting, so this command carries its `max`.
    3. The device script unlocks the servo and resets the LED bar. It publishes station status with `locker: open`.
    4. After 60 s the device script locks the latch again and publishes `locker: locked`.

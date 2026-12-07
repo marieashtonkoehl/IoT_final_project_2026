@@ -336,7 +336,15 @@ def post_press(press: PressIn) -> PressOut:
     #    The database keeps progress_count=10 for this press; storage turns
     #    that into 0 when it restores the count after a restart.
     if rules.is_plant_earned(count, round_target):
-        if mqtt.send_unlock("target"):
+        # A press can arrive minutes or hours late (offline buffer, #83). Then
+        # the visitor has left, so the cupboard must not open for nobody.
+        press_age_s = -rules.seconds_ahead(press.timestamp, now_utc())
+        if press_age_s > settings.max_unlock_delay_seconds:
+            log.warning(
+                "Plant earned by a press %.0f s old (sent late): no unlock, no reward.",
+                press_age_s,
+            )
+        elif mqtt.send_unlock("target"):
             # A `rewards` point for every unlock command SENT (#41), so none
             # when the broker is down (no unlock happened). count is the full
             # count of the round that just ended (e.g. 10 of 10).
