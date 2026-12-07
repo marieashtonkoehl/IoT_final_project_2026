@@ -15,6 +15,7 @@ venv/
 logs/
 data/*.csv
 data/*.tmp
+data/*.json
 *.joblib
 
 # Local database data
