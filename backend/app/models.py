@@ -360,3 +360,62 @@ class HealthOut(BaseModel):
     model_config = ConfigDict(json_schema_extra={"examples": [{"status": "ok"}]})
 
     status: Literal["ok"]
+
+
+
+# Operations (#60): login, manual unlock, action log
+
+
+class LoginIn(BaseModel):
+    """Body of `POST /login`: the shared login."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"examples": [{"username": "operator", "password": "your password"}]},
+    )
+
+    username: str
+    password: str
+
+
+class SessionOut(BaseModel):
+    """Answer to `POST /login`, `POST /logout` and `GET /session`."""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [{"logged_in": True}]})
+
+    logged_in: bool = Field(description="True if this browser has a valid session.")
+
+
+class UnlockOut(BaseModel):
+    """Answer to `POST /locker/unlock`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [{"sent": True, "command_id": "c-8a7b6c5d4e3f42a1b0c9d8e7f6a5b4c3"}]
+        }
+    )
+
+    sent: Literal[True] = Field(description="The unlock command was handed to the broker.")
+    command_id: str = Field(description="ID of the MQTT unlock command (also in the device log).")
+
+
+class OperatorActionOut(BaseModel):
+    """One entry of `GET /operator-actions`."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "timestamp": "2026-11-20T12:00:00Z",
+                    "action": "locker_unlock",
+                    "detail": "manual unlock",
+                }
+            ]
+        }
+    )
+
+    timestamp: datetime = Field(description="When it was done (UTC).")
+    action: str = Field(description="`settings_change` or `locker_unlock`.")
+    detail: str = Field(
+        description="What exactly, e.g. `cooldown_s=60 (was 300)` or `manual unlock`."
+    )

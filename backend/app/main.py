@@ -10,6 +10,7 @@ This file only connects the pieces:
 - rules.py  : cooldown / daily cap / presses-per-plant decisions
 - storage.py: reading and writing the database (InfluxDB)
 - mqtt.py   : station status, Pi health and commands (MQTT broker)
+- auth.py   : login for the web page (password hash, sessions)
 - config.py : settings from .env
 """
 
@@ -17,23 +18,28 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import logging_setup, mqtt, rules, storage
+from app import auth, logging_setup, mqtt, rules, storage
 from app.config import REPO_ROOT, settings
 from app.models import (
     HealthOut,
+    LoginIn,
+    OperatorActionOut,
     PiStatusOut,
     PressIn,
     PressOut,
     ReadingIn,
     ReadingOut,
     SettingsIn,
+    SessionOut,
     SettingsOut,
     StatusOut,
+    UnlockOut,
 )
 from app.conditions import air_quality_level, pollinator_level
 
@@ -64,6 +70,7 @@ async def lifespan(app: FastAPI):
     # Here and not at import: runs after uvicorn set up its own loggers,
     # and the tests (no server start) don't write log files.
     logging_setup.setup_logging()
+    auth.check_login_config()  # ERROR in the log if nobody can log in
     mqtt.start()
     yield
     mqtt.stop()
@@ -176,6 +183,15 @@ DATABASE_DOWN_RESPONSE = {
                 }
             }
         },
+    }
+}
+
+# Shown on /docs for endpoints that need the login (#60).
+LOGIN_REQUIRED_RESPONSE = {
+    401: {
+        "description": "Not logged in, or the session ended (8 h, or a back end "
+        "restart). Log in again with `POST /login`.",
+        "content": {"application/json": {"example": {"detail": "Login required"}}},
     }
 }
 
@@ -395,7 +411,7 @@ def post_reading(reading: ReadingIn) -> ReadingOut:
         "(its timestamp). All three are `null` until a status has arrived. "
         "After a back end restart the broker sends the retained status again "
         "right after connecting.\n\n"
-        "No login yet (issue #60)."
+        "No login needed (read-only)."
     ),
     responses=DATABASE_DOWN_RESPONSE,
 )
@@ -427,7 +443,7 @@ def get_status() -> StatusOut:
         "`pollinator_conditions` (temperature, light, humidity) and "
         "`air_quality` (TVOC, eCO2). Each level is `good`, `fair`, `poor` "
         "or `unknown`.\n\n"
-        "For now the values are fake (fixed numbers). No login yet (issue #60)."
+        "For now the values are fake (fixed numbers). No login needed (read-only)."
     ),
 )
 def get_conditions() -> dict:
@@ -447,7 +463,8 @@ def get_conditions() -> dict:
     summary="Dashboard data: live readings, presses per day, and conditions over time",
     description=(
         "Returns `latest` sensor readings for live gauges, `presses_per_day`, "
-        "and `conditions` time series for the selected `range` (`24h`, `7d`, `30d`)."
+        "and `conditions` time series for the selected `range` (`24h`, `7d`, `30d`).\n\n"
+        "No login needed (read-only)."
     ),
     responses=DATABASE_DOWN_RESPONSE,
 )
@@ -482,7 +499,7 @@ def get_dashboard(range: str = "24h") -> dict:
         "`pi_health`, stored in InfluxDB `pi_status`): `cpu_temp_c`, "
         "`cpu_load_1m`, `disk_used_pct` and their `timestamp`. All `null` "
         "until the first message is stored.\n\n"
-        "No login yet (issue #60)."
+        "No login needed (read-only)."
     ),
     responses=DATABASE_DOWN_RESPONSE,
 )
@@ -494,6 +511,155 @@ def get_pi_status() -> PiStatusOut:
         cpu_load_1m=latest.get("cpu_load_1m"),
         disk_used_pct=latest.get("disk_used_pct"),
     )
+
+
+# Operations (#60): login, manual unlock, action log
+
+# Shown on /docs for login, logout and session.
+SESSION_TEXT = (
+    "One shared login for operators and partners (username + password hash "
+    "in `.env`). After `POST /login` the browser keeps the cookie `session` "
+    "(HttpOnly, SameSite=Strict, 8 h) and sends it with every request to "
+    "this server: the page calls `fetch()` with `credentials: \"same-origin\"` "
+    "(the default). Sessions are kept in memory: a back end restart logs "
+    "everyone out."
+)
+
+
+@app.post(
+    "/login",
+    response_model=SessionOut,
+    tags=["operations"],
+    summary="Log in (shared login)",
+    description=(
+        "Body: `{\"username\": ..., \"password\": ...}`. Right → `{\"logged_in\": true}` "
+        "and the cookie `session`. Wrong username or password → 401 with the "
+        "same message for both.\n\n" + SESSION_TEXT
+    ),
+    responses={
+        401: {
+            "description": "Wrong username or password (or no login set up in `.env`).",
+            "content": {"application/json": {"example": {"detail": "Wrong username or password"}}},
+        }
+    },
+)
+def login(credentials: LoginIn, response: Response) -> SessionOut:
+    if not auth.check_credentials(credentials.username, credentials.password):
+        # Neither the password nor the username in the log: someone may
+        # have typed the password into the username field.
+        log.warning("Login failed: wrong username or password")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Wrong username or password"
+        )
+    auth.set_session_cookie(response, auth.create_session())
+    log.info("Login ok, new session started")
+    return SessionOut(logged_in=True)
+
+
+@app.post(
+    "/logout",
+    response_model=SessionOut,
+    tags=["operations"],
+    summary="Log out",
+    description=(
+        "Ends the session and deletes the cookie. Always 200 "
+        "`{\"logged_in\": false}`, also when not logged in.\n\n" + SESSION_TEXT
+    ),
+)
+def logout(response: Response, session: Optional[str] = Cookie(default=None)) -> SessionOut:
+    auth.end_session(session)
+    auth.clear_session_cookie(response)
+    return SessionOut(logged_in=False)
+
+
+@app.get(
+    "/session",
+    response_model=SessionOut,
+    tags=["operations"],
+    summary="Am I logged in?",
+    description=(
+        "`{\"logged_in\": true}` or `{\"logged_in\": false}`, so the page "
+        "knows whether to show the login form. No login needed.\n\n" + SESSION_TEXT
+    ),
+)
+def get_session(session: Optional[str] = Cookie(default=None)) -> SessionOut:
+    return SessionOut(logged_in=auth.is_logged_in(session))
+
+
+@app.post(
+    "/locker/unlock",
+    response_model=UnlockOut,
+    tags=["operations"],
+    summary="Open the plant cupboard (manual unlock)",
+    description=(
+        "Sends the MQTT unlock command (`cmd/unlock`, `trigger: manual`); the "
+        "device opens the latch and locks it again after 60 s. Logged in "
+        "`operator_actions` (`action: locker_unlock`).\n\n"
+        "Does NOT change the progress toward the next plant (count stays as it is).\n\n"
+        "503 if the MQTT broker is not connected (nothing sent). If only the "
+        "log entry cannot be written (InfluxDB down), the answer is still 200: "
+        "the cupboard was already opened.\n\n"
+        "**Login required** (`POST /login`), else 401."
+    ),
+    responses={
+        **LOGIN_REQUIRED_RESPONSE,
+        503: {
+            "description": "MQTT broker not connected: the unlock was NOT sent.",
+            "content": {
+                "application/json": {
+                    "example": {"detail": "Broker not connected, unlock not sent"}
+                }
+            },
+        },
+    },
+    dependencies=[Depends(auth.require_login)],
+)
+def unlock_locker() -> UnlockOut:
+    station_id = settings.station_id
+    command_id = mqtt.send_unlock("manual")
+    if not command_id:
+        # Not queued (see mqtt._publish): a late unlock could open the
+        # cupboard when nobody is there. The operator can try again.
+        log.warning("Manual unlock not sent: broker not connected")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Broker not connected, unlock not sent",
+        )
+    log.info("Manual unlock sent (%s)", command_id)
+
+    # A manual unlock is an operator action, not a plant earned by presses:
+    # the progress count and the LED bar stay as they are.
+    # TODO(#41): storage.save_reward(station_id, "manual", ...) once #41 is merged
+
+    try:
+        storage.save_operator_action(station_id, "locker_unlock", "manual unlock")
+    except storage.StorageUnavailable as error:
+        # The command is already sent and the cupboard opens: answering an
+        # error now would make the operator press again. So log it and answer 200.
+        log.error("Manual unlock %s sent, but not logged in operator_actions: %s", command_id, error)
+    return UnlockOut(sent=True, command_id=command_id)
+
+
+@app.get(
+    "/operator-actions",
+    response_model=List[OperatorActionOut],
+    tags=["operations"],
+    summary="Latest operator actions (settings changes, manual unlocks)",
+    description=(
+        "Newest first, from InfluxDB `operator_actions`: `timestamp` (UTC), "
+        "`action` (`settings_change` / `locker_unlock`) and `detail`. "
+        "`limit`: 1 to 100 (default 20), else 422. What and when only, not "
+        "who (the login is shared).\n\n"
+        "**Login required** (`POST /login`), else 401."
+    ),
+    responses={**LOGIN_REQUIRED_RESPONSE, **DATABASE_DOWN_RESPONSE},
+    dependencies=[Depends(auth.require_login)],
+)
+def get_operator_actions(
+    limit: int = Query(20, ge=1, le=100, description="How many actions, 1 to 100."),
+) -> List[OperatorActionOut]:
+    rows = storage.get_operator_actions(settings.station_id, limit)
+    return [OperatorActionOut(**row) for row in rows]
 
 
 # Settings (#27): cooldown, daily cap, presses per plant
@@ -508,9 +674,7 @@ SETTINGS_TEXT = (
     "the target of the round in progress. A new `presses_per_plant` applies "
     "from the next round (after the next plant, or right away when the count "
     "is 0). `cooldown_s` and `daily_cap` apply to the next press.\n\n"
-    # TODO(#60): require the shared login for GET and PUT /settings.
-    "**No login yet (issue #60): anyone who can reach the back end can read "
-    "and change the settings.**"
+    "**Login required** (`POST /login`), else 401."
 )
 
 
@@ -531,20 +695,20 @@ def _settings_out(station_id: str) -> SettingsOut:
 @app.get(
     "/settings",
     response_model=SettingsOut,
-    tags=["web page"],
+    tags=["operations"],
     summary="Current settings: cooldown, daily cap, presses per plant",
     description=SETTINGS_TEXT,
-    responses=DATABASE_DOWN_RESPONSE,
+    responses={**LOGIN_REQUIRED_RESPONSE, **DATABASE_DOWN_RESPONSE},
+    dependencies=[Depends(auth.require_login)],
 )
 def get_settings() -> SettingsOut:
-    # TODO(#60): login required.
     return _settings_out(settings.station_id)
 
 
 @app.put(
     "/settings",
     response_model=SettingsOut,
-    tags=["web page"],
+    tags=["operations"],
     summary="Change cooldown, daily cap and/or presses per plant",
     description=(
         "Send any of the three values; the others stay as they are.\n\n"
@@ -560,10 +724,10 @@ def get_settings() -> SettingsOut:
         "right away and the LED bar gets level 0 with the new max.\n\n"
         + SETTINGS_TEXT
     ),
-    responses=DATABASE_DOWN_RESPONSE,
+    responses={**LOGIN_REQUIRED_RESPONSE, **DATABASE_DOWN_RESPONSE},
+    dependencies=[Depends(auth.require_login)],
 )
 def put_settings(change: SettingsIn) -> SettingsOut:
-    # TODO(#60): login required. Until then anyone on the network can change this.
     station_id = settings.station_id
     # Read settings and progress BEFORE writing: both may need the database
     # (first use). If it is down we answer 503 before anything is stored,

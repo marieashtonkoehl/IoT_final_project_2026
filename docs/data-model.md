@@ -147,7 +147,7 @@ Unlock command:
 { "command_id": "c-8a7b6c5d4e3f42a1b0c9d8e7f6a5b4c3", "timestamp": "2026-11-20T11:58:12Z", "trigger": "target" }
 ```
 
-- `trigger` is `target` or `manual`.
+- `trigger` is `target` (count reached) or `manual` (`POST /locker/unlock` on the web page, #60).
 - `command_id` is `"c-"` + a random UUID4 in hex (32 characters). The device ignores a `command_id` it has already handled, because QoS 1 can deliver a command twice. A random ID instead of a counter, so the IDs stay unique after a back end restart.
 - The back end sends `cmd/led` with the current level again when it receives status `"online": true` (device script started or reconnected), because commands are not retained.
 - While the broker is down, commands are skipped (not queued): the back end logs it and the press is still stored and answered normally. A late unlock could open the cupboard when nobody is there.
@@ -215,9 +215,17 @@ InfluxDB 2, in Docker on the Pi. It is the only database.
 
 | Measurement | Tags | Fields (type, unit) | Written when |
 |---|---|---|---|
-| `operator_actions` | `station_id`, `action` (`login` / `login_failed` / `settings_change` / `manual_unlock`) | `detail` (string, e.g. the changed values: `cooldown_s=60 (was 300), presses_per_plant=5 (was 10)`) | Every action on the web page |
+| `operator_actions` | `station_id`, `action` (see below) | `detail` (string, see below) | Every settings change and manual unlock on the web page |
+
+| `action` | Written by | `detail` |
+|---|---|---|
+| `settings_change` | `PUT /settings` (same time as its `settings` point) | The changed values, e.g. `cooldown_s=60 (was 300), presses_per_plant=5 (was 10)` |
+| `locker_unlock` | `POST /locker/unlock`, after the unlock command was sent | `manual unlock` |
 
 - Records what and when only. There is one shared login, so there is no "who".
+- Logins and failed logins are NOT written here (only to `backend.log`, without username or password): a stream of wrong passwords would otherwise fill the database.
+- `GET /operator-actions?limit=20` (login required) returns the newest ones first.
+- Time in whole seconds: two `locker_unlock` in the same second become one point (same series and time). Nothing is lost by that.
 - Possible next step: separate accounts per person, then a `user` tag could be added.
 
 Station status (online, locker state) is not stored in InfluxDB. The broker keeps the latest status (retained) and the back end keeps it in memory for `GET /status`.
