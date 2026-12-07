@@ -23,14 +23,14 @@ Endpoints, messages and measurements → [docs/architecture.md](../docs/architec
 | `app/main.py` | Creates the FastAPI app, defines the endpoints, serves `frontend/` at `/` |
 | `app/models.py` | Pydantic models: the JSON the API accepts and returns (as in `docs/data-model.md`) |
 | `app/rules.py` | Cooldown, daily cap (Europe/Madrid day) and presses-per-plant decisions |
-| `app/storage.py` | Writes presses, readings, Pi health, settings and operator actions to InfluxDB and reads them back (last accepted press, presses today, progress count, current settings). Keeps the progress and the current settings in memory. Also has a small in-memory store used by the tests |
+| `app/storage.py` | Writes presses, readings, Pi health, rewards (unlocks), settings and operator actions to InfluxDB and reads them back (last accepted press, presses today, progress count, current settings). Keeps the progress and the current settings in memory. Also has a small in-memory store used by the tests |
 | `app/mqtt.py` | MQTT client (paho-mqtt): receives station status (kept in memory for `GET /status`) and Pi health (stored in `pi_status`), sends LED and unlock commands. Reconnects on its own |
-| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT` (start values only, see below), `MAX_FUTURE_SKEW_SECONDS`, `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`,`API_HOST` / `API_PORT`, `SOIL_DRY_PCT` and `LOG_DIR` from the repo-root `.env` |
+| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT` (start values only, see below), `MAX_FUTURE_SKEW_SECONDS`, `MAX_UNLOCK_DELAY_SECONDS`, `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`,`API_HOST` / `API_PORT`, `SOIL_DRY_PCT` and `LOG_DIR` from the repo-root `.env` |
 | `app/__main__.py` | `python -m app`: starts the server with `API_HOST` / `API_PORT` from `.env`. Used by the systemd service |
 | `app/logging_setup.py` | Log to the console and to `logs/backend.log` (rotated at 1 MB, 5 old files). Runs once at start-up |
 | `tests/` | pytest tests |
 
-Endpoints so far: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`, `GET /pi-status`, `GET /settings`, `PUT /settings`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Not done yet: rewards (#41, look for `TODO(InfluxDB)` in `app/main.py`) and the login (#60, look for `TODO(#60)`).
+Endpoints so far: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`, `GET /pi-status`, `GET /settings`, `PUT /settings`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Each unlock command sent when the target is reached also writes a `rewards` point (`trigger=target`, #41); none when the broker is down. A press that earns the plant but is older than `MAX_UNLOCK_DELAY_SECONDS` (default 120, sent late from the offline buffer, #83) sends no unlock and writes no `rewards` point: the visitor has left. Not done yet: the login and the manual unlock (#60, look for `TODO(#60)`).
 
 ## How to run
 

@@ -128,6 +128,7 @@
 
   <div class="status">
     <span id="source-pill" class="pill warn">Connecting…</span>
+    <span id="station-state">Station: – · Locker: –</span>
     <span id="last-data">Last reading: –</span>
     <span id="last-refresh">Last refresh: –</span>
   </div>
@@ -158,7 +159,7 @@
 const API_URL = "/api/dashboard";      // -> { range, latest (+ timestamp), presses_per_day, conditions }
 const CONDITIONS_URL = "/conditions";  // -> good/fair/poor levels
 const LOGIN_URL = "/login";
-const STATUS_URL = "/status";          // -> { count, presses_per_plant, last_press }
+const STATUS_URL = "/status";          // -> { count, presses_per_plant, last_press, online, locker, ... }
 let TARGET = 10;                     // sightings needed to unlock one plant (= number of LEDs)
 const GAUGE_REFRESH_MS = 10000;
 const STALE_AFTER_MS = 120000;
@@ -214,6 +215,14 @@ function showLastReading(ts) {
   if (!ts) { el.textContent = "Last reading: unknown"; return; }
   const t = new Date(ts), old = Date.now() - t.getTime() > STALE_AFTER_MS;
   el.textContent = "Last reading: " + t.toLocaleTimeString() + (old ? " (old data: is the station running?)" : "");
+}
+
+// Station and locker state from GET /status (newest MQTT status, #41).
+// online / locker are null until the device script has sent a status.
+function showStationState(st) {
+  const online = !st || st.online == null ? "unknown" : (st.online ? "online" : "offline");
+  const locker = !st || !st.locker ? "unknown" : st.locker;   // "open" or "locked"
+  $("station-state").textContent = "Station: " + online + " · Locker: " + locker;
 }
 
 // ---- hero LEDs ----
@@ -351,6 +360,7 @@ async function loadDashboard(range, onlyGauges) {
     renderLevel("lvl-air", d.levels.air, "TVOC and eCO2");
     showWater(true);
     if (!onlyGauges) { renderLeds({ count: 7, presses_per_plant: 10, last_press: new Date().toISOString() }); renderPresses(d.presses_per_day); renderConditions(d.conditions); }
+    showStationState({ online: true, locker: "locked" });
     setSource("Demo data (?demo=1)", "warn");
     return;
   }
@@ -374,9 +384,12 @@ async function loadDashboard(range, onlyGauges) {
     setSource("API unavailable", "bad");
   }
   try {
-    renderLeds(await getJson(STATUS_URL));
+    const st = await getJson(STATUS_URL);
+    renderLeds(st);
+    showStationState(st);
   } catch (e) {
     renderLeds(null);
+    showStationState(null);
     if (!e.auth) {
       setBanner("The database is not answering: the values on this page may be out of date.");
       setSource("Database unavailable", "bad");

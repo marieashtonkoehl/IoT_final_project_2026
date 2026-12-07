@@ -6,8 +6,8 @@ Shows: charts and live gauges, station status, progress towards the next plant, 
 
 Files:
 
-- `index.html`: station overview at `/` (progress, conditions levels, "Please water the plants" reminder when the soil is dry, #43).
-- `dashboard.html`: dashboard at `/dashboard.html` (gauges, presses per day, condition charts; issue #33). `?demo` shows sample values without the back end.
+- `index.html`: station overview at `/` (progress, conditions levels, "Please water the plants" reminder when the soil is dry, #43; station and locker state in the footer).
+- `dashboard.html`: dashboard at `/dashboard.html` (gauges, presses per day, condition charts; issue #33; station and locker state in the status row). `?demo` shows sample values without the back end.
 - `echarts.min.js`: Apache ECharts 5.5.1.
 
 Notes:
