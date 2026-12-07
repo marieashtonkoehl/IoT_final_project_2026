@@ -186,6 +186,23 @@ DATABASE_DOWN_RESPONSE = {
     }
 }
 
+# Shown on /docs for the device endpoints (/presses, /readings).
+LOCAL_DEVICE_ONLY_RESPONSE = {
+    403: {
+        "description": "Not sent from the Pi itself (127.0.0.1 / ::1). Nothing was stored.",
+        "content": {
+            "application/json": {"example": {"detail": "Only the device on the Pi may send this"}}
+        },
+    }
+}
+
+# Text for /docs, shared by /presses and /readings.
+LOCAL_DEVICE_ONLY_TEXT = (
+    "**Only from the Pi itself (127.0.0.1).** From any other address → 403, "
+    "nothing stored. The device script uses `API_URL=http://localhost:8000`. "
+    "Through an SSH tunnel to the Pi it works too.\n\n"
+)
+
 # Shown on /docs for endpoints that need the login (#60).
 LOGIN_REQUIRED_RESPONSE = {
     401: {
@@ -226,7 +243,8 @@ def health() -> HealthOut:
     summary="Send one button press",
     description=(
         "Sent by the device script on every press, with all sensor readings.\n\n"
-        "The back end decides if the press counts. Checks, in this order:\n"
+        + LOCAL_DEVICE_ONLY_TEXT
+        + "The back end decides if the press counts. Checks, in this order:\n"
         "1. less than `cooldown_s` since the last accepted press → `cooldown`\n"
         "2. `daily_cap` accepted presses already today (day = midnight to "
         "midnight Europe/Madrid) → `daily_cap`\n"
@@ -244,7 +262,8 @@ def health() -> HealthOut:
         "The rules use the `timestamp` in the message, not the server clock. "
         + TIMESTAMP_CHECK_TEXT
     ),
-    responses={**UNKNOWN_STATION_RESPONSE, **DATABASE_DOWN_RESPONSE},
+    responses={**LOCAL_DEVICE_ONLY_RESPONSE, **UNKNOWN_STATION_RESPONSE, **DATABASE_DOWN_RESPONSE},
+    dependencies=[Depends(auth.require_local_device)],
 )
 def post_press(press: PressIn) -> PressOut:
     check_station_id(press.station_id)
@@ -378,12 +397,14 @@ def post_press(press: PressIn) -> PressOut:
         "Sent by the device script on a timer. Contains only the sensors read at "
         "that moment; all sensor fields are optional and may be `null` "
         "(a failed sensor sends `null`, not 0).\n\n"
-        "Stored in InfluxDB: sensor values in `environment`, `motion_count` and "
+        + LOCAL_DEVICE_ONLY_TEXT
+        + "Stored in InfluxDB: sensor values in `environment`, `motion_count` and "
         "`interval_s` in `footfall` (only if `motion_count` is present). "
         "`null` fields are left out.\n\n"
         + TIMESTAMP_CHECK_TEXT
     ),
-    responses={**UNKNOWN_STATION_RESPONSE, **DATABASE_DOWN_RESPONSE},
+    responses={**LOCAL_DEVICE_ONLY_RESPONSE, **UNKNOWN_STATION_RESPONSE, **DATABASE_DOWN_RESPONSE},
+    dependencies=[Depends(auth.require_local_device)],
 )
 def post_reading(reading: ReadingIn) -> ReadingOut:
     check_station_id(reading.station_id)

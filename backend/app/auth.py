@@ -8,6 +8,8 @@
 - POST /login checks them and starts a session: a random token, kept in
   memory here, and sent to the browser as the cookie `session`.
 - Endpoints that need a login use the FastAPI dependency `require_login`.
+- The device endpoints (POST /presses, /readings) use `require_local_device`
+  instead: only programs on the Pi itself may call them.
 
 Sessions live only in memory (a dict), so they are lost when the back end
 restarts: everyone has to log in again. Fine for the MVP (one station, a few
@@ -21,13 +23,14 @@ salt per hash, so two equal passwords never give the same hash.
 
 import hashlib
 import hmac
+import ipaddress
 import logging
 import secrets
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Optional
 
-from fastapi import Cookie, HTTPException, Response, status
+from fastapi import Cookie, HTTPException, Request, Response, status
 
 from app.config import settings
 
@@ -207,3 +210,47 @@ def require_login(
     """
     if not is_logged_in(session):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Login required")
+
+
+
+# Device endpoints: only from the Pi itself
+
+
+def is_local_address(host: Optional[str]) -> bool:
+    """True if `host` is a loopback address: 127.0.0.1 (any 127.x.x.x) or ::1.
+
+    No address, or one that is not an IP (e.g. a name), counts as not local.
+    """
+    if not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def require_local_device(request: Request) -> None:
+    """FastAPI dependency: allow the request only from the Pi itself (loopback).
+
+    Why: the back end listens on 0.0.0.0 (API_HOST), so the web page can be
+    reached from the network. Without this check anyone on the same Wi-Fi
+    could send POST /presses and earn plants (#87 review, #60).
+
+    - The device script runs on the Pi and uses API_URL=http://localhost:8000,
+      so its requests come from 127.0.0.1 (or ::1) and keep working.
+    - Requests through an SSH tunnel also arrive from 127.0.0.1. That is fine:
+      a tunnel needs an SSH login to the Pi.
+    - The address is the one of the TCP connection, which the caller cannot
+      fake. (Behind a proxy it would be the proxy's address; we use none.)
+
+    Otherwise 403. Use it like this:
+        @app.post(..., dependencies=[Depends(auth.require_local_device)])
+    """
+    host = request.client.host if request.client else None
+    if not is_local_address(host):
+        log.warning("Refused %s %s from %s: only the device on the Pi may send this",
+                    request.method, request.url.path, host or "unknown address")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the device on the Pi may send this",
+        )

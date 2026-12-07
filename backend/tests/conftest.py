@@ -48,6 +48,9 @@ TEST_USERNAME = "operator"
 TEST_PASSWORD = "test-password"
 TEST_PASSWORD_HASH = auth.hash_password(TEST_PASSWORD, iterations=1000)
 
+# (address, port) the test client seems to come from: the Pi itself.
+LOCAL_CLIENT = ("127.0.0.1", 50000)
+
 
 def utc(text: str) -> datetime:
     """Turn '2026-11-20T11:42:05Z' into an aware UTC datetime."""
@@ -141,8 +144,12 @@ def client():
 
     Not used as `with TestClient(app)`, so the lifespan (mqtt.start) does
     not run: the tests never connect to a real broker.
+
+    It looks like a program on the Pi itself (127.0.0.1), like the device
+    script: POST /presses and /readings refuse other addresses (403).
+    Without `client=`, TestClient's address would be "testclient".
     """
-    return TestClient(app)
+    return TestClient(app, client=LOCAL_CLIENT)
 
 
 @pytest.fixture

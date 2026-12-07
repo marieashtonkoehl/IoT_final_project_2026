@@ -79,7 +79,7 @@ Nothing else runs from cron. Timed sensor readings happen inside the device scri
 
 - **Editable settings** (cooldown, daily cap, presses per plant) are stored in InfluxDB, measurement `settings`. Each change is a new point. The newest point is the current setting. `.env` gives the start values, used only when there is no `settings` point yet; after that InfluxDB wins and later `.env` changes are ignored (issue #27).
 - **Login**: one shared login for operators and partners. One username (`OPERATOR_USERNAME`) and one password hash (`OPERATOR_PASSWORD_HASH`, PBKDF2-SHA256, made with `scripts/hash_password.py`) in `.env` on the Pi, never the plain password (issue #60). **Already set on the Pi**; the password is shared privately within the team, never in the repo, chat or wiki. Don't make a new hash on the Pi: that changes the password for everyone. Change it only when the whole team agreed. `POST /login` starts a session: a random token in the cookie `session` (HttpOnly, SameSite=Strict, Path=/, 8 h; not Secure, because the page is reached over plain http through an SSH tunnel). Sessions are kept in the back end's memory only, so they end after 8 h or when the back end restarts. Empty or invalid hash → nobody can log in (ERROR "login disabled" in the log at start).
-- **What needs the login**: `GET` / `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Without a valid session → `401 {"detail": "Login required"}`. The read-only endpoints (`/status`, `/conditions`, `/api/dashboard`, `/pi-status`) and `/health` are open for now (still to decide); the device endpoints (`/presses`, `/readings`) have no login.
+- **What needs the login**: `GET` / `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Without a valid session → `401 {"detail": "Login required"}`. The read-only endpoints (`/status`, `/conditions`, `/api/dashboard`, `/pi-status`) and `/health` are open for now (still to decide); the device endpoints (`/presses`, `/readings`) have no login but are only accepted from the Pi itself (127.0.0.1 / ::1), else `403`.
 - **Action log**: settings changes and manual unlocks are logged in measurement `operator_actions`: what and when (not who, because the login is shared). Logins are not written there, only to `backend.log`.
 - Possible next step: separate accounts per person, so the log can also record who did what.
 - **Read interval per sensor** comes from `.env` (set after Sprint 1 tests).
@@ -89,7 +89,7 @@ Nothing else runs from cron. Timed sensor readings happen inside the device scri
 
 All return JSON. Paths and parameters (to confirm). The full list will be in the OpenAPI docs (`/docs`, exported to `docs/openapi.json`, issue #51).
 
-Used by the device script:
+Used by the device script. **Only from the Pi itself** (loopback, 127.0.0.1 / ::1), else `403 {"detail": "Only the device on the Pi may send this"}`: the back end listens on `0.0.0.0` for the web page, and without this anyone on the same Wi-Fi could send presses and earn plants. The device script uses `API_URL=http://localhost:8000`; requests through an SSH tunnel also count as local (they need an SSH login to the Pi).
 
 | Method | Path | What it does |
 |---|---|---|
