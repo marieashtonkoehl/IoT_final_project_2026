@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import time
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import quote
 
 from app.config import settings
 
@@ -14,6 +16,9 @@ OFFICIAL_AQ_DISCLAIMER = (
 )
 
 _ERROR_CACHE_SECONDS = 120
+# The newest value is published with a delay of a few hours, so ask for the
+# last 24 hours and take the newest hour that has a level.
+_HOURS_BACK = 24
 _CACHE_STORE: dict[str, dict[str, Any]] = {}
 _ERROR_CACHE_STORE: dict[str, dict[str, Any]] = {}
 
@@ -37,6 +42,9 @@ def parse_official(raw: str, station: str) -> dict[str, Any]:
         payload = json.loads(raw)
     except Exception as err:
         raise ValueError(f"invalid official air quality JSON: {err}") from err
+   
+    if isinstance(payload, dict):
+        payload = [payload]  # one hour only
 
     if not isinstance(payload, list):
         raise ValueError("unexpected official air quality payload structure")
@@ -94,6 +102,23 @@ def parse_official(raw: str, station: str) -> dict[str, Any]:
         "measured_at": latest_date or None,
         "pollutants": pollutants,
     }
+
+
+def build_url(base_url: str, station: str, now: float) -> str:
+    """Hourly values of `station` over the last 24 h, e.g.
+    https://api.euskadi.eus/air-quality/measurements/hourly/stations/60/from/2026-12-06T14:00/to/2026-12-07T15:00?lang=SPANISH
+
+    base_url = OFFICIAL_AQ_URL (default https://api.euskadi.eus/air-quality).
+    Times in UTC, format YYYY-MM-DDTHH:MM, as the API expects.
+    """
+    end = datetime.fromtimestamp(now, tz=timezone.utc).replace(minute=0, second=0, microsecond=0)
+    start = end - timedelta(hours=_HOURS_BACK)
+    end = end + timedelta(hours=1)
+    fmt = "%Y-%m-%dT%H:%M"
+    return (
+        f"{base_url.rstrip('/')}/measurements/hourly/stations/{quote(station.strip())}"
+        f"/from/{start.strftime(fmt)}/to/{end.strftime(fmt)}?lang=SPANISH"
+    )
 
 
 def _fetch_raw_url(url: str, timeout: float = 8.0) -> str:
@@ -197,7 +222,7 @@ def get_official_air_quality(
 
     # 4. Attempt fetch and parse
     try:
-        raw = fetch_fn(resolved_url, timeout=timeout)
+        raw = fetch_fn(build_url(resolved_url, resolved_station, current_time), timeout=timeout)
         parsed = parse_official(raw, resolved_station)
         _CACHE_STORE[cache_key] = {
             "fetched_at": current_time,

@@ -4,6 +4,8 @@ Start values in these tests (conftest.py, like .env):
 cooldown 10 s, daily cap 5, presses per plant 3.
 
 No InfluxDB or broker needed (MemoryStore and FakeBroker from conftest.py).
+Every test here is logged in (see `log_in` below); the login itself is
+tested in test_operations.py.
 
 Run from the backend/ folder:  pytest -v tests/test_settings.py
 """
@@ -20,6 +22,11 @@ STATION = "deusto-ria-01"
 
 # A press ID for the plant press in the #81 test below.
 ID_PLANT = "c41f0e6b-2d7a-4b95-8e13-f6a2d90c7b11"
+
+
+@pytest.fixture(autouse=True)
+def log_in(logged_in):
+    """GET / PUT /settings need the login (#60): log `client` in for every test."""
 
 
 def press(client, minute: int, press_id=None) -> dict:
@@ -116,6 +123,28 @@ def test_put_writes_an_operator_action(client, store):
     assert action["fields"] == {"detail": "cooldown_s=60 (was 10)"}
     # Same time as the settings point it belongs to.
     assert action["time"] == stored(store, "settings")[-1]["time"]
+
+
+def test_put_with_same_values_stores_and_logs_nothing(client, store):
+    before = client.get("/settings").json()  # first use: the env point
+    settings_points = len(stored(store, "settings"))
+
+    response = client.put("/settings", json={"cooldown_s": 10, "daily_cap": 5, "presses_per_plant": 3})
+
+    assert response.status_code == 200
+    assert response.json() == before  # same as GET: source and changed_at unchanged
+    assert len(stored(store, "settings")) == settings_points
+    assert client.get("/operator-actions").json() == []
+
+
+def test_real_change_after_no_change_is_still_logged(client):
+    client.put("/settings", json={"cooldown_s": 60})
+    client.put("/settings", json={"cooldown_s": 60})  # same again: not logged
+
+    actions = client.get("/operator-actions").json()
+    assert [(a["action"], a["detail"]) for a in actions] == [
+        ("settings_change", "cooldown_s=60 (was 10)")
+    ]
 
 
 def test_new_settings_point_is_always_newer_than_the_previous(client, store):
@@ -313,9 +342,11 @@ def test_failed_write_keeps_the_old_settings(client, store, monkeypatch):
     def write_fails(records):
         raise storage.StorageUnavailable("Database not available (test)")
 
-    monkeypatch.setattr(store, "write", write_fails)
-    assert client.put("/settings", json={"cooldown_s": 60}).status_code == 503
-    monkeypatch.undo()
+    # context(): undo only this change (undo() would also undo conftest's
+    # test login and clock, and the session would end).
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "write", write_fails)
+        assert client.put("/settings", json={"cooldown_s": 60}).status_code == 503
     assert client.get("/settings").json()["cooldown_s"] == 10
 
 

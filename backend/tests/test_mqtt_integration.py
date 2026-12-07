@@ -106,7 +106,7 @@ def test_pi_health_is_stored(station, device, store):
 
 
 def test_unlock_command_reaches_the_device(station, device):
-    assert mqtt.send_unlock("target") is True
+    assert mqtt.send_unlock("target").startswith("c-")  # the command_id
     assert wait_until(lambda: len(device.received) == 1)
     topic, payload = device.received[0]
     assert topic == f"pollinator/{station}/cmd/unlock"

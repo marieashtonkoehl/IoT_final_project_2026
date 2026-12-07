@@ -276,8 +276,8 @@ def new_command_id() -> str:
     return "c-" + uuid.uuid4().hex
 
 
-def _publish(kind: str, body: dict) -> bool:
-    """Send one command. True if handed to the broker, False if not sent.
+def _publish(kind: str, body: dict) -> Optional[str]:
+    """Send one command. Its command_id if handed to the broker, None if not sent.
 
     If the broker is down, the command is SKIPPED, not queued. paho would
     otherwise keep it and send it after the reconnect, maybe minutes later:
@@ -286,15 +286,16 @@ def _publish(kind: str, body: dict) -> bool:
     client = _client
     if client is None or not client.is_connected():
         log.warning("MQTT: command cmd/%s not sent: broker not connected", kind)
-        return False
-    body = {"command_id": new_command_id(), "timestamp": _timestamp_now(), **body}
+        return None
+    command_id = new_command_id()
+    body = {"command_id": command_id, "timestamp": _timestamp_now(), **body}
     # (If the connection drops in the tiny moment between the check above and
     # this line, paho still queues the command. Rare enough to accept.)
     info = client.publish(topic(f"cmd/{kind}"), json.dumps(body), qos=1, retain=False)
     if info.rc != paho.MQTT_ERR_SUCCESS:
         log.warning("MQTT: command cmd/%s not sent: %s", kind, paho.error_string(info.rc))
-        return False
-    return True
+        return None
+    return command_id
 
 
 def _timestamp_now() -> str:
@@ -302,10 +303,17 @@ def _timestamp_now() -> str:
 
 
 def send_led(level: int, maximum: int) -> bool:
-    """LED bar shows `level` of `maximum` (absolute, so a repeat does no harm)."""
-    return _publish("led", {"level": level, "max": maximum})
+    """LED bar shows `level` of `maximum` (absolute, so a repeat does no harm).
+
+    True if sent, False if not.
+    """
+    return _publish("led", {"level": level, "max": maximum}) is not None
 
 
-def send_unlock(trigger: str) -> bool:
-    """Open the plant cupboard. trigger: "target" (count reached) or "manual"."""
+def send_unlock(trigger: str) -> Optional[str]:
+    """Open the plant cupboard. trigger: "target" (count reached) or "manual".
+
+    Returns the command_id if sent (POST /locker/unlock shows it), None if
+    not sent. So `if not send_unlock(...)` still means "not sent".
+    """
     return _publish("unlock", {"trigger": trigger})
