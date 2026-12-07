@@ -203,7 +203,7 @@ def test_unlock_when_broker_is_down_is_503(logged_in, broker, store, caplog):
     assert "Manual unlock not sent" in caplog.text
 
 
-def test_unlock_is_200_when_the_log_write_fails(logged_in, broker, store, monkeypatch, caplog):
+def test_unlock_is_200_when_the_database_is_down(logged_in, broker, store, monkeypatch, caplog):
     def write_fails(records):
         raise storage.StorageUnavailable("Database not available (test)")
 
@@ -211,13 +211,15 @@ def test_unlock_is_200_when_the_log_write_fails(logged_in, broker, store, monkey
     with caplog.at_level(logging.ERROR):
         response = logged_in.post("/locker/unlock")
 
-    # The cupboard was already opened: answer 200, log an ERROR.
+    # The cupboard was already opened: answer 200, one ERROR per lost point
+    # (rewards, #111, and operator_actions).
     assert response.status_code == 200
     assert response.json()["sent"] is True
     assert [name for name, _ in broker.commands()] == ["unlock"]
-    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
-    assert len(errors) == 1
-    assert "not logged in operator_actions" in errors[0].getMessage()
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 2
+    assert "sent but rewards point not saved" in errors[0]
+    assert "not logged in operator_actions" in errors[1]
 
 
 # GET /operator-actions

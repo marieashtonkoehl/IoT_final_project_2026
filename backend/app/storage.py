@@ -1151,7 +1151,9 @@ def save_reward(
 
     trigger: "target" (POST /presses) or "manual" (POST /locker/unlock, #60).
     presses_in_cycle = accepted presses in the round that ended (e.g. 10),
-    presses_per_plant = that round's target. Time = now, whole seconds
+    presses_per_plant = that round's target. For "manual": the count at the
+    moment of the unlock (can be 0 or less than the target; the round goes
+    on) and the current round's target. Time = now, whole seconds
     (InfluxDB keeps seconds, WritePrecision.S).
     """
     time = now_utc().replace(microsecond=0)
