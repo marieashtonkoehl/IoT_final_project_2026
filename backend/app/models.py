@@ -360,3 +360,15 @@ class HealthOut(BaseModel):
     model_config = ConfigDict(json_schema_extra={"examples": [{"status": "ok"}]})
 
     status: Literal["ok"]
+
+
+class AirQualityResponse(BaseModel):
+    available: bool
+    station: str | None = None
+    level: str | None = None
+    measured_at: str | None = None
+    pollutants: dict[str, float] = {}
+    cached: bool = False
+    stale: bool = False
+    error: str | None = None
+    disclaimer: str

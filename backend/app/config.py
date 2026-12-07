@@ -51,6 +51,9 @@ class Settings:
     daily_press_cap: int  # max. accepted presses per day (Europe/Madrid)
     presses_per_plant: int  # accepted presses needed to unlock one plant
     max_future_skew_seconds: int  # how far a timestamp may be ahead of the server clock
+    official_aq_url: str = ""
+    official_aq_station: str = "60"
+    aq_cache_seconds: int = 1800
 
     # Database (InfluxDB 2, runs in Docker on the Pi, see deploy/compose.yaml)
     db_url: str

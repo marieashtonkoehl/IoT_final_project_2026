@@ -22,6 +22,9 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.air_quality import get_official_air_quality
+from app.models import AirQualityResponse
+
 from app import logging_setup, mqtt, rules, storage
 from app.config import REPO_ROOT, settings
 from app.models import (
@@ -501,9 +504,11 @@ def get_pi_status() -> PiStatusOut:
         disk_used_pct=latest.get("disk_used_pct"),
     )
 
+
 @app.get(
     "/air-quality",
     tags=["web page"],
+    response_model=AirQualityResponse,
     summary="Official outdoor air quality near Deusto (Open Data Euskadi)",
     description=(
         "Latest hourly official air quality reading for the configured station "
@@ -513,12 +518,14 @@ def get_pi_status() -> PiStatusOut:
         "directly comparable to the indoor sensor."
     ),
 )
-def get_air_quality() -> dict:
-    return get_official_air_quality(
+def get_air_quality() -> AirQualityResponse:
+    data = get_official_air_quality(
         url=getattr(settings, "official_aq_url", None),
         station=getattr(settings, "official_aq_station", None),
         cache_seconds=getattr(settings, "aq_cache_seconds", None),
     )
+    return AirQualityResponse(**data)
+
 
 # Settings (#27): cooldown, daily cap, presses per plant
 
@@ -560,6 +567,33 @@ def _settings_out(station_id: str) -> SettingsOut:
     description=SETTINGS_TEXT,
     responses=DATABASE_DOWN_RESPONSE,
 )
+def get_settings() -> SettingsOut:
+    # TODO(#60): login required.
+    return _settings_out(settings.station_id)
+
+
+@app.put(
+    "/settings",
+    response_model=SettingsOut,
+    tags=["web page"],
+    summary="Change cooldown, daily cap and/or presses per plant",
+    description=(
+        "Send any of the three values; the others stay as they are.\n\n"
+        "Allowed: `cooldown_s` >= 1 (InfluxDB keeps whole seconds, and the "
+        "duplicate check #81 needs accepted presses in different seconds), "
+        "`daily_cap` >= 1, `presses_per_plant` 1 to 10 (the LED bar has 10 "
+        "LEDs). Other values, an unknown field or an empty body → 422, "
+        "nothing stored. A daily cap below today's accepted presses means "
+        "every further press today gets `daily_cap`.\n\n"
+        "Stores a new `settings` point (`source: web`) and an "
+        "`operator_actions` point (`action: settings_change`). Answers with "
+        "the new settings. If the count is 0, a new `presses_per_plant` applies "
+        "right away and the LED bar gets level 0 with the new max.\n\n"
+        + SETTINGS_TEXT
+    ),
+    responses=DATABASE_DOWN_RESPONSE,
+)
+
 def get_settings() -> SettingsOut:
     # TODO(#60): login required.
     return _settings_out(settings.station_id)

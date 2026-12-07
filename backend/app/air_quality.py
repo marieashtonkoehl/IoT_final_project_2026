@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import json
-import os
 import time
-import urllib.error
 import urllib.request
 from typing import Any
 
+from app.config import settings
+
 OFFICIAL_AQ_DISCLAIMER = (
-    "Datos oficiales de calidad del aire exterior (Open Data Euskadi, "
-    "publicación horaria con ~2-3 h de retardo); no comparables directamente "
-    "con el sensor interior."
+    "Official outdoor air quality data provided by Open Data Euskadi "
+    "(hourly publication with ~2-3 h delay); not directly comparable to "
+    "indoor sensor readings."
 )
 
+_ERROR_CACHE_SECONDS = 120
 _CACHE_STORE: dict[str, dict[str, Any]] = {}
+_ERROR_CACHE_STORE: dict[str, dict[str, Any]] = {}
 
 
 def _normalise(value: Any) -> str:
@@ -108,8 +110,9 @@ def _fetch_raw_url(url: str, timeout: float = 8.0) -> str:
 
 
 def clear_cache() -> None:
-    """Clear in-memory air quality cache (useful in tests)."""
+    """Clear in-memory air quality and error caches (useful in tests)."""
     _CACHE_STORE.clear()
+    _ERROR_CACHE_STORE.clear()
 
 
 def get_official_air_quality(
@@ -122,18 +125,19 @@ def get_official_air_quality(
     now: float | None = None,
 ) -> dict[str, Any]:
     """
-    Fetch and parse official air quality data with TTL cache and stale fallback.
+    Fetch and parse official air quality data with TTL cache, error cache,
+    and stale fallback.
     """
     resolved_url = (
-        url if url is not None else os.getenv("OFFICIAL_AQ_URL", "")
+        url if url is not None else getattr(settings, "official_aq_url", "")
     ).strip()
     resolved_station = (
-        station if station is not None else os.getenv("OFFICIAL_AQ_STATION", "60")
+        station if station is not None else getattr(settings, "official_aq_station", "60")
     ).strip()
     ttl = (
         cache_seconds
         if cache_seconds is not None
-        else int(os.getenv("AQ_CACHE_SECONDS", "1800"))
+        else int(getattr(settings, "aq_cache_seconds", 1800))
     )
     current_time = time.time() if now is None else now
     fetch_fn = fetcher if fetcher is not None else _fetch_raw_url
@@ -141,7 +145,7 @@ def get_official_air_quality(
     cache_key = f"{resolved_url}::{_normalise(resolved_station)}"
     cached = _CACHE_STORE.get(cache_key)
 
-    # 1. Cache ancora valida
+    # 1. Valid cache hit
     if cached is not None and (current_time - cached["fetched_at"]) < max(0, ttl):
         result = dict(cached["data"])
         result["available"] = True
@@ -150,7 +154,7 @@ def get_official_air_quality(
         result["disclaimer"] = OFFICIAL_AQ_DISCLAIMER
         return result
 
-    # 2. Nessun URL configurato
+    # 2. Missing URL configuration
     if not resolved_url:
         if cached is not None:
             result = dict(cached["data"])
@@ -172,7 +176,26 @@ def get_official_air_quality(
             "disclaimer": OFFICIAL_AQ_DISCLAIMER,
         }
 
-    # 3. Tentativo di fetch + parse
+    # 3. Cached error hit when no cached data is available
+    cached_err = _ERROR_CACHE_STORE.get(cache_key)
+    if (
+        cached is None
+        and cached_err is not None
+        and (current_time - cached_err["cached_at"]) < _ERROR_CACHE_SECONDS
+    ):
+        return {
+            "available": False,
+            "cached": True,
+            "stale": False,
+            "station": resolved_station or "60",
+            "level": None,
+            "measured_at": None,
+            "pollutants": {},
+            "error": cached_err["error"],
+            "disclaimer": OFFICIAL_AQ_DISCLAIMER,
+        }
+
+    # 4. Attempt fetch and parse
     try:
         raw = fetch_fn(resolved_url, timeout=timeout)
         parsed = parse_official(raw, resolved_station)
@@ -180,6 +203,7 @@ def get_official_air_quality(
             "fetched_at": current_time,
             "data": parsed,
         }
+        _ERROR_CACHE_STORE.pop(cache_key, None)
         return {
             **parsed,
             "available": True,
@@ -187,8 +211,8 @@ def get_official_air_quality(
             "stale": False,
             "disclaimer": OFFICIAL_AQ_DISCLAIMER,
         }
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError, Exception) as err:
-        # 4. Fallback su dato in cache precedente se disponibile
+    except Exception as err:
+        # 5. Fallback to previously cached data if available
         if cached is not None:
             result = dict(cached["data"])
             result["available"] = True
@@ -198,6 +222,11 @@ def get_official_air_quality(
             result["disclaimer"] = OFFICIAL_AQ_DISCLAIMER
             return result
 
+        error_msg = str(err)
+        _ERROR_CACHE_STORE[cache_key] = {
+            "cached_at": current_time,
+            "error": error_msg,
+        }
         return {
             "available": False,
             "cached": False,
@@ -206,6 +235,6 @@ def get_official_air_quality(
             "level": None,
             "measured_at": None,
             "pollutants": {},
-            "error": str(err),
+            "error": error_msg,
             "disclaimer": OFFICIAL_AQ_DISCLAIMER,
         }
