@@ -1069,3 +1069,19 @@ def get_latest_pi_status(station_id: str) -> Optional[dict]:
     {"time": datetime (UTC), "cpu_temp_c": 52.3, "cpu_load_1m": 0.41, "disk_used_pct": 23.7}
     """
     return _store().latest_pi_status(station_id)
+
+def get_accepted_press_times(station_id: str, range_str: str = "24h") -> List[datetime]:
+    """Timestamps (UTC) of accepted presses for `range_str` ('24h', '7d', '30d')."""
+    return _store().accepted_press_times(station_id, range_str)
+
+
+def get_condition_readings(
+    station_id: str, field: str, range_str: str = "24h"
+) -> List[Tuple[datetime, Optional[float]]]:
+    """(timestamp_utc, value) pairs for an environment `field` over `range_str`."""
+    return _store().condition_readings(station_id, field, range_str)
+
+
+def get_passers_points(station_id: str, range_str: str = "24h") -> List[Tuple[datetime, int]]:
+    """(timestamp_utc, motion_count) points from `footfall` for `range_str`."""
+    return _store().passers_points(station_id, range_str)
