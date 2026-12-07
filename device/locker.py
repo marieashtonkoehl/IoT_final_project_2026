@@ -100,7 +100,13 @@ class Locker:
             try:
                 self._move(target)
             except Exception:
-                log.exception("Servo error while moving to %s", target)
+                log.exception("Servo error while moving to %s, locking again in %d s",
+                              target, self.retry_seconds)
+                # Always try to lock again: after a failed relock the state would
+                # stay "open" for good (every later unlock ignored), and after a
+                # failed open the latch may be half open.
+                with self._cond:
+                    self._relock_at = time.monotonic() + self.retry_seconds
                 continue
             if target == OPEN:
                 with self._cond:
