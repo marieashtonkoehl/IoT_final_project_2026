@@ -30,6 +30,10 @@ The device script does NOT decide anything about cooldown, daily cap or
 plants: the back end does (backend/app/rules.py) and later sends commands
 over MQTT (LED bar: #28, unlock: #41).
 
+Locker (#41): on cmd/unlock the servo opens the latch and locks it again
+after LATCH_RELOCK_SECONDS (device/locker.py). The locker state (open /
+locked) goes into the station status.
+
 Message formats: docs/data-model.md. Pins: docs/wiring.md.
 
 Start by hand (from the repo folder, venv on):  python device/station.py
@@ -56,6 +60,7 @@ from dotenv import load_dotenv
 from smbus2 import SMBus
 
 import sensors
+from locker import Locker
 from offline_buffer import OfflineBuffer
 
 # Settings (.env)
@@ -99,6 +104,8 @@ ULTRASONIC_DETECT_CM = env_int("ULTRASONIC_DETECT_CM", 100)
 OFFLINE_BUFFER_FILE = REPO_ROOT / (os.getenv("OFFLINE_BUFFER_FILE", "").strip()
                                    or "data/offline_buffer.csv")
 
+# Locker (#41): seconds the latch stays open after an unlock command
+LATCH_RELOCK_SECONDS = env_int("LATCH_RELOCK_SECONDS", 60)
 # Night mode (#57): below this light value (light_pct, %) it is night. LEDs off,
 # presses ignored. Empty = 10 (same "dark" limit as backend/app/conditions.py).
 # 0 = night mode off (e.g. for a demo in a dark room).
@@ -121,6 +128,7 @@ DEBOUNCE = 0.05          # seconds: button changes closer together are contact b
 
 STATUS_TOPIC = f"pollinator/{STATION_ID}/status"
 CMD_LED_TOPIC = f"pollinator/{STATION_ID}/cmd/led"
+CMD_UNLOCK_TOPIC = f"pollinator/{STATION_ID}/cmd/unlock"
 MQTT_CLIENT_ID = "pollinator-device"   # docs/data-model.md (MQTT section)
 
 FULL_HOLD = 3.0          # seconds the full bar is shown when a plant is earned
@@ -204,7 +212,8 @@ class Hardware:
         self.bme = None
         if self.bus:
             self.bme = self._try_open("BME280 (0x76/0x77)", lambda: sensors.BME280(self.bus))
-        self.bar = self._try_open("LED bar (D18)", lambda: sensors.LedBar(GPIO))           
+        self.bar = self._try_open("LED bar (D18)", lambda: sensors.LedBar(GPIO))
+        self.latch = self._try_open("servo (GPIO12)", sensors.Latch)           
 
     @staticmethod
     def _try_open(name, make):
@@ -219,6 +228,8 @@ class Hardware:
     def close(self):
         if self.btn_led:
             self.btn_led.write(0)
+        if self.latch:
+            self.latch.close()
         if self.bus:
             self.bus.close()
 
@@ -759,10 +770,11 @@ class NightMode:
 class StatusPublisher:
     """Publishes the station status (retained) and sets the last will."""
 
-    def __init__(self, on_led=None):
-        self.locker = "locked"   # TODO(#41): set from the servo state
+    def __init__(self, on_led=None, on_unlock=None):
+        self.locker = "locked"   # set by the Locker (set_locker), #41
         self.stopping = False    # True while we disconnect on purpose
         self.on_led = on_led     # called with (level, maximum) for each new cmd/led
+        self.on_unlock = on_unlock   # called for each new cmd/unlock (#41)
         self._seen_ids = deque(maxlen=100)   # QoS 1 can deliver a command twice
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                                   client_id=MQTT_CLIENT_ID)
@@ -789,6 +801,7 @@ class StatusPublisher:
         # with the current LED level, and we must already be listening.
         # (Also after every reconnect: the broker forgets subscriptions.)
         client.subscribe(CMD_LED_TOPIC, qos=1)
+        client.subscribe(CMD_UNLOCK_TOPIC, qos=1)
         self.publish(online=True)
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
@@ -800,6 +813,8 @@ class StatusPublisher:
         try:
             if message.topic == CMD_LED_TOPIC:
                 self._handle_led(message.payload)
+            elif message.topic == CMD_UNLOCK_TOPIC:
+                self._handle_unlock(message.payload)
         except Exception:
             log.exception("Error while handling MQTT message on %s, ignored", message.topic)
 
@@ -824,6 +839,29 @@ class StatusPublisher:
         if self.on_led:
             self.on_led(level, maximum)
 
+    def _handle_unlock(self, payload):
+        """cmd/unlock: {"command_id", "timestamp", "trigger"} (docs/data-model.md, #41)."""
+        try:
+            command = json.loads(payload)
+            command_id = command["command_id"]
+        except (ValueError, KeyError, TypeError) as err:
+            log.warning("Ignored bad cmd/unlock message (%s): %r", err, payload[:200])
+            return
+        if command_id in self._seen_ids:     # QoS 1 can deliver it twice
+            log.info("cmd/unlock %s already handled, ignored", command_id)
+            return
+        self._seen_ids.append(command_id)
+        log.info("Unlock command (%s, sent %s)", command.get("trigger", "?"),
+                 command.get("timestamp", "?"))
+        if self.on_unlock:
+            self.on_unlock()
+
+    def set_locker(self, state):
+        """New locker state from the Locker: "open" / "locked" -> station status (#41)."""
+        self.locker = state
+        if self.client.is_connected():
+            self.publish(online=True)
+
     def publish(self, online):
         message = {"station_id": STATION_ID, "timestamp": utc_now_iso(),
                    "online": online, "locker": self.locker}
@@ -838,7 +876,6 @@ class StatusPublisher:
             pass
         self.client.disconnect()
         self.client.loop_stop()
-
 
 # Main loop
 
@@ -858,6 +895,10 @@ def main():
     sender = ApiSender(buffer, on_rejected=led.blink_rejected, on_waiting=led.set_offline)
     sender.start()
     status = StatusPublisher(on_led=led.set_level)
+    # Locker (#41): lock first (always at start), then go online with locker: locked
+    locker = Locker(hw.latch, LATCH_RELOCK_SECONDS, on_change=status.set_locker)
+    locker.start()
+    status.on_unlock = locker.unlock
     status.start()
     sgp = Sgp30Reader(hw)
     sgp.start()
@@ -869,7 +910,6 @@ def main():
         us.start()
     else:
         INTERVALS.pop("passerby_count")  # no sensor: no counts (null with presses)
-    # TODO(#41): move the latch to "locked" here (docs/architecture.md: device script start)
 
     # systemd stops the service with SIGTERM: exit cleanly (finally block below)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -971,6 +1011,7 @@ def main():
     finally:
         if us:
             us.stop()
+        locker.stop()                   # an open latch is locked again
         status.stop()
         led.stop()
         hw.close()
