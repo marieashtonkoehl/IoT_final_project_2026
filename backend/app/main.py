@@ -35,7 +35,7 @@ from app.models import (
     SettingsOut,
     StatusOut,
 )
-from app.conditions import air_quality_level, pollinator_level
+from app.conditions import air_quality_level, pollinator_level, soil_is_dry
 
 log = logging.getLogger(__name__)
 
@@ -439,7 +439,10 @@ def get_status() -> StatusOut:
         "`pollinator_conditions` (temperature, light, humidity) and "
         "`air_quality` (TVOC, eCO2). Each level is `good`, `fair`, `poor` "
         "or `unknown`.\n\n"
-        "For now the values are fake (fixed numbers). No login yet (issue #60)."
+        "`soil_dry`: `true` if the newest soil moisture is below `SOIL_DRY_PCT` "
+        "(.env, default 20 %), so the web page asks to water the plants (#43). "
+        "`false` if not, `null` if there is no soil value.\n\n"
+        "No login yet (issue #60)."
     ),
 )
 def get_conditions() -> dict:
@@ -450,6 +453,7 @@ def get_conditions() -> dict:
             r.get("temperature_c"), r.get("light_pct"), r.get("humidity_pct")
         ),
         "air_quality": air_quality_level(r.get("tvoc_ppb"), r.get("eco2_ppm")),
+        "soil_dry": soil_is_dry(r.get("soil_moisture_pct"), settings.soil_dry_pct),
     }
 
 

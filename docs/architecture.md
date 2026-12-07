@@ -102,7 +102,7 @@ Used by the web page (login required, except `/health`):
 | GET | `/health` | Back end is running (issue #23) |
 | POST | `/login`, `/logout` | Shared login / logout (issue #60) |
 | GET | `/status` | Progress (`count` / `presses_per_plant`), last press, presses today (`presses_today`, since local midnight), station status, locker state |
-| GET | `/conditions` | Latest value of every sensor + good / fair / poor level (issue #32) |
+| GET | `/conditions` | Latest value of every sensor + good / fair / poor level (issue #32) + `soil_dry` for the "Please water the plants" reminder (#43) |
 | GET | `/api/dashboard?range=24h\|7d\|30d` | Newest value of every sensor + its timestamp, accepted presses per local day (Europe/Madrid), condition series averaged per window: 10 min (24 h) / 1 h (7 d) / 6 h (30 d), times in local time (issue #33) |
 | GET | `/presses/summary?group=day\|hour&from=&to=` | Presses per day or per hour of day, by result |
 | GET | `/history/{field}?from=&to=&every=` | Time series for one sensor field (e.g. `temperature_c`), averaged per `every` (e.g. `15m`) |
@@ -152,6 +152,7 @@ Commands use QoS 1, so the device may receive the same command twice. Each comma
 - **Settings change**: a logged-in user changes a setting on the web page → `PUT /settings` → new `settings` point (`source=web`) + `operator_actions` point, written together. `cooldown_s` and `daily_cap` apply to the next press. `presses_per_plant` applies from the next round, never in the middle of one: if the count is 0 it applies at once and the back end sends `cmd/led` with level 0 and the new `max`; otherwise the current round keeps its old target until the plant is earned, and the LED command with level 0 after that unlock carries the new `max`. (Login: #60, not built yet.)
 - **First start**: on the first request, if there is no `settings` point for the station, the back end stores the `.env` start values (`source=env`). Not at start-up, so the back end also starts while InfluxDB is down.
 - **Back-end start / restart**: the back end restores the current progress (`count`) and the target of the current round from the `progress_count` and `presses_per_plant` fields of the newest `presses` point, so a restart does not lose progress toward the next plant, and a changed setting still waits for the next round.
+- **Back end not reachable**: the device script first saves every press and reading in a CSV file on the Pi (`OFFLINE_BUFFER_FILE`) and removes it only after the back end has answered, so while FastAPI or InfluxDB is down nothing is lost (also over a restart): the messages are sent later, oldest first, with their original timestamp, and the LED bar shows an error pattern until the buffer is empty (#83).
 - **Device script start**: the device script always moves the latch to "locked" when it starts, then publishes station status with `locker: locked`. So the locker cannot stay open after a crash or power loss.
 - **Daily cap reset**: the daily cap counts accepted presses per calendar day in Europe/Madrid time and resets at local midnight. All timestamps are still stored in UTC.
 

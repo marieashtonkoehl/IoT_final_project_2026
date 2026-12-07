@@ -10,7 +10,8 @@
   No login yet (issue #60).
   - Conditions come from GET /conditions:
     {"readings": {...}, "pollinator_conditions": "good", "air_quality": "fair"}
-    (levels good / fair / poor / unknown; the readings are fake for now).
+    (levels good / fair / poor / unknown), plus "soil_dry": true / false / null.
+    soil_dry = true shows the "Please water the plants" card (#43).
   - Progress comes from GET /status:
     {"count": 7, "presses_per_plant": 10, "last_press": "2026-11-20T11:42:05Z",
      "presses_today": 3, "online": true, "locker": "locked", ...}
@@ -66,6 +67,12 @@
   .level-fair { color: var(--fair); background: var(--fair-bg); }
   .level-poor { color: var(--poor); background: var(--poor-bg); }
   .level-unknown { color: var(--unknown); background: var(--unknown-bg); }
+  .water { display: flex; align-items: center; gap: 14px;
+           color: var(--fair); background: var(--fair-bg); }
+  .water[hidden] { display: none; }
+  .water .icon { font-size: 2rem; line-height: 1; }
+  .water .name { font-weight: 700; }
+  .water .hint { font-size: .9rem; }
   footer { color: var(--muted); font-size: .85rem; text-align: center; margin-top: 8px; }
 </style>
 </head>
@@ -73,6 +80,14 @@
 <main>
   <h1>The Pollinator Station</h1>
   <p class="tagline">Station overview for operators and partners.</p>
+
+  <section class="card water" id="water" role="status" hidden>
+    <span class="icon" aria-hidden="true">💧</span>
+    <div>
+      <div class="name">Please water the plants</div>
+      <div class="hint">The soil at the station is dry.</div>
+    </div>
+  </section>
 
   <section class="card">
     <h2>Progress</h2>
@@ -135,6 +150,12 @@
     $(kind + "-hint").textContent = HINTS[kind][level];
   }
 
+  // "Please water the plants" card (#43): only when the back end says the soil is dry.
+  // false or null (no soil value) -> hidden.
+  function showWater(soilDry) {
+    $("water").hidden = soilDry !== true;
+  }
+
   function showProgress(count, pressesPerPlant) {
     const box = $("segments");
     box.textContent = "";
@@ -166,6 +187,7 @@
     if (DEMO) {
       showLevel("pollinator", "good");
       showLevel("air", "fair");
+      showWater(true);
       showProgress(7, 10);
       $("today").textContent = 3;
       $("status").textContent = "demo values · " + stationText({ online: true, locker: "locked" });
@@ -177,10 +199,12 @@
       const c = await getJson(CONDITIONS_URL);
       showLevel("pollinator", c.pollinator_conditions);
       showLevel("air", c.air_quality);
+      showWater(c.soil_dry);
     } catch (e) {
       reachable = false;
       showLevel("pollinator", "unknown");
       showLevel("air", "unknown");
+      showWater(null);
     }
     try {
       const s = await getJson(STATUS_URL);
