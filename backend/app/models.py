@@ -274,6 +274,59 @@ class PiStatusOut(BaseModel):
     )
     disk_used_pct: Optional[float] = Field(description="SD card in use, %.")
 
+
+class WeatherOut(BaseModel):
+    """Answer to `GET /weather`: newest outdoor weather from Open-Meteo (#36).
+
+    The values are null until the first fetch worked (then `stale` is true).
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "temp_c": 13.2,
+                    "humidity_pct": 81.0,
+                    "precipitation_mm": 0.3,
+                    "wind_kmh": 11.5,
+                    "cloud_cover_pct": 92.0,
+                    "weather_code": 61,
+                    "is_day": True,
+                    "observed_at": "2026-12-07T13:45:00Z",
+                    "fetched_at": "2026-12-07T13:52:10Z",
+                    "stale": False,
+                    "source": "Open-Meteo",
+                    "attribution": "Weather data by Open-Meteo.com",
+                    "attribution_url": "https://open-meteo.com/",
+                }
+            ]
+        }
+    )
+
+    temp_c: Optional[float] = Field(description="Air temperature at 2 m, °C.")
+    humidity_pct: Optional[float] = Field(description="Relative humidity at 2 m, %.")
+    precipitation_mm: Optional[float] = Field(
+        description="Rain + showers + snow in the preceding 15 min, mm."
+    )
+    wind_kmh: Optional[float] = Field(description="Wind speed at 10 m, km/h.")
+    cloud_cover_pct: Optional[float] = Field(description="Cloud cover, %.")
+    weather_code: Optional[int] = Field(
+        description="WMO weather code, e.g. 0 = clear sky, 3 = overcast, 61 = slight rain."
+    )
+    is_day: Optional[bool] = Field(description="True between sunrise and sunset.")
+    observed_at: Optional[datetime] = Field(
+        description="When Open-Meteo observed the values (UTC), or null if none fetched yet."
+    )
+    fetched_at: Optional[datetime] = Field(
+        description="When the back end fetched them (UTC), or null if none fetched yet."
+    )
+    stale: bool = Field(
+        description="True if the values are older than 1 hour, or none fetched yet."
+    )
+    source: Literal["Open-Meteo"] = Field(description="Where the weather comes from.")
+    attribution: str = Field(description="Text the page must show next to the weather.")
+    attribution_url: str = Field(description="Link for the attribution text.")
+
 # Settings (#27): changed on the web page with PUT /settings
 
 # The LED bar used in the MVP has 10 LEDs (docs/wiring.md, device/sensors.py BAR_SEGMENTS).

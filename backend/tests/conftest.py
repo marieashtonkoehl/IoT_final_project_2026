@@ -12,6 +12,10 @@ The tests do NOT need an MQTT broker either: every test gets a FakeBroker
 that records the commands the back end sends (see `broker` below). Only
 test_mqtt_integration.py uses a real Mosquitto, and it skips itself too.
 
+The tests NEVER call the real internet: WEATHER_ENABLED=false (no weather
+thread, also when a test runs the lifespan), and `no_internet` below makes
+every Open-Meteo request fail. Weather tests put a fake urlopen in place.
+
 Login (#60): every test has the test login below (TEST_USERNAME /
 TEST_PASSWORD) and no sessions. Use the `logged_in` fixture for endpoints
 that need the login.
@@ -27,6 +31,8 @@ os.environ["MAX_FUTURE_SKEW_SECONDS"] = "300"
 # Large: the test presses are days older than TEST_NOW and must still unlock.
 # test_rewards.py sets a small value for the late-press tests.
 os.environ["MAX_UNLOCK_DELAY_SECONDS"] = "10000000"
+# No weather thread, no requests to Open-Meteo (#36).
+os.environ["WEATHER_ENABLED"] = "false"
 
 import json  # noqa: E402  (imports after the settings on purpose)
 from dataclasses import replace  # noqa: E402
@@ -37,7 +43,7 @@ import paho.mqtt.client as paho  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import auth, logging_setup, main, mqtt, storage  # noqa: E402
+from app import auth, logging_setup, main, mqtt, storage, weather  # noqa: E402
 from app.main import app  # noqa: E402
 
 # The "server time" in the tests. Later than every timestamp the tests use
@@ -83,6 +89,7 @@ def clock(monkeypatch):
     monkeypatch.setattr(mqtt, "now_utc", lambda: fake["now"])  # MQTT checks the same clock
     monkeypatch.setattr(storage, "now_utc", lambda: fake["now"])  # dashboard range cutoffs
     monkeypatch.setattr(auth, "now_utc", lambda: fake["now"])  # session expiry
+    monkeypatch.setattr(weather, "now_utc", lambda: fake["now"])  # weather age
     return fake
 
 
@@ -104,6 +111,23 @@ def operator_login(monkeypatch):
     auth.forget_sessions()
     yield
     auth.forget_sessions()
+
+
+@pytest.fixture(autouse=True)
+def no_internet(monkeypatch):
+    """No weather in the cache, and any request to Open-Meteo fails.
+
+    A safety net: a test that forgot its fake urlopen gets an error, never
+    the real internet. Weather tests replace weather.urlopen themselves.
+    """
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("A test tried to call Open-Meteo (real internet)")
+
+    monkeypatch.setattr(weather, "urlopen", refuse)
+    weather.forget()
+    yield
+    weather.forget()
 
 
 class FakeBroker:

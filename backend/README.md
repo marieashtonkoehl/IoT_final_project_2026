@@ -9,7 +9,7 @@ What it does:
 - reads from and writes to InfluxDB 2 (bucket `pollinator`)
 - subscribes to MQTT (station status, Pi health) and publishes commands to the device (unlock, LED)
 - serves the web page (`frontend/`) and its REST endpoints, with one shared login
-- external APIs (weather, air quality, green spaces), alerts and analytics
+- fetches the outdoor weather from Open-Meteo every 15 min (#36); later more external APIs (air quality, green spaces), alerts and analytics
 
 - `app/`: the server code itself
 - this folder: things about the server: README, list of Python packages, tests
@@ -25,13 +25,14 @@ Endpoints, messages and measurements → [docs/architecture.md](../docs/architec
 | `app/rules.py` | Cooldown, daily cap (Europe/Madrid day) and presses-per-plant decisions |
 | `app/storage.py` | Writes presses, readings, Pi health, rewards (unlocks), settings and operator actions to InfluxDB and reads them back (last accepted press, presses today, progress count, current settings). Keeps the progress and the current settings in memory. Also has a small in-memory store used by the tests |
 | `app/mqtt.py` | MQTT client (paho-mqtt): receives station status (kept in memory for `GET /status`) and Pi health (stored in `pi_status`), sends LED and unlock commands. Reconnects on its own |
-| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT` (start values only, see below), `MAX_FUTURE_SKEW_SECONDS`, `MAX_UNLOCK_DELAY_SECONDS`, `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`, `API_HOST` / `API_PORT`, `SOIL_DRY_PCT`, `LOG_DIR` and `OPERATOR_USERNAME` / `OPERATOR_PASSWORD_HASH` from the repo-root `.env` |
+| `app/weather.py` | Outdoor weather from Open-Meteo (#36): background thread every `WEATHER_REFRESH_SECONDS`, cache in memory (for presses and `GET /weather`), `weather` points in InfluxDB. `WEATHER_ENABLED=false` turns it off |
+| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT` (start values only, see below), `MAX_FUTURE_SKEW_SECONDS`, `MAX_UNLOCK_DELAY_SECONDS`, `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`, `API_HOST` / `API_PORT`, `SOIL_DRY_PCT`, `WEATHER_LAT` / `WEATHER_LON` / `WEATHER_REFRESH_SECONDS` / `WEATHER_ENABLED`, `LOG_DIR` and `OPERATOR_USERNAME` / `OPERATOR_PASSWORD_HASH` from the repo-root `.env` |
 | `app/auth.py` | Web page login (#60): password hash (PBKDF2), sessions in memory (8 h), the `require_login` dependency |
 | `app/__main__.py` | `python -m app`: starts the server with `API_HOST` / `API_PORT` from `.env`. Used by the systemd service |
 | `app/logging_setup.py` | Log to the console and to `logs/backend.log` (rotated at 1 MB, 5 old files). Runs once at start-up |
 | `tests/` | pytest tests |
 
-Endpoints so far: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`, `GET /pi-status`, and for the operations page (#60, login required except the first three): `POST /login`, `POST /logout`, `GET /session`, `GET /settings`, `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Each unlock command sent when the target is reached also writes a `rewards` point (`trigger=target`, #41); none when the broker is down. A press that earns the plant but is older than `MAX_UNLOCK_DELAY_SECONDS` (default 120, sent late from the offline buffer, #83) sends no unlock and writes no `rewards` point: the visitor has left.
+Endpoints so far: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`, `GET /pi-status`, `GET /weather`, and for the operations page (#60, login required except the first three): `POST /login`, `POST /logout`, `GET /session`, `GET /settings`, `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Each unlock command sent when the target is reached also writes a `rewards` point (`trigger=target`, #41); none when the broker is down. A press that earns the plant but is older than `MAX_UNLOCK_DELAY_SECONDS` (default 120, sent late from the offline buffer, #83) sends no unlock and writes no `rewards` point: the visitor has left.
 
 ## How to run
 
