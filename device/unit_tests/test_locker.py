@@ -90,3 +90,38 @@ def test_no_servo_never_reports_open():
     time.sleep(0.2)
     assert states == ["locked"]
     locker.stop()
+
+
+class GlitchLatch(FakeLatch):
+    """Like FakeLatch, but move number `fail_at` raises once (servo glitch)."""
+
+    def __init__(self, fail_at):
+        super().__init__()
+        self.calls, self.fail_at = 0, fail_at
+
+    def move(self, open_):
+        self.calls += 1
+        if self.calls == self.fail_at:
+            raise OSError("servo glitch")
+        super().move(open_)
+
+
+def test_failed_relock_is_tried_again():
+    latch = GlitchLatch(fail_at=3)      # 1 = lock at start, 2 = open, 3 = relock fails
+    locker = Locker(latch, 0.1, retry_seconds=0.1)
+    locker.start()
+    assert locker.unlock() is True
+    assert wait_for(lambda: latch.moves == ["locked", "open", "locked"])
+    assert locker.state == "locked"
+    assert locker.unlock() is True      # the locker works again
+    locker.stop()
+
+
+def test_failed_open_locks_again():
+    latch = GlitchLatch(fail_at=2)      # 1 = lock at start, 2 = open fails
+    locker = Locker(latch, 0.1, retry_seconds=0.1)
+    locker.start()
+    assert locker.unlock() is True
+    assert wait_for(lambda: latch.moves == ["locked", "locked"])
+    assert locker.state == "locked"
+    locker.stop()
