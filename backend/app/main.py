@@ -638,7 +638,8 @@ def get_session(session: Optional[str] = Cookie(default=None)) -> SessionOut:
     summary="Open the plant cupboard (manual unlock)",
     description=(
         "Sends the MQTT unlock command (`cmd/unlock`, `trigger: manual`); the "
-        "device opens the latch and locks it again after 60 s. Logged in "
+        "device opens the latch and locks it again after "
+        "`LATCH_RELOCK_SECONDS` (default 60 s). Logged in "
         "`operator_actions` (`action: locker_unlock`), and stored as a "
         "`rewards` point (`trigger: manual`) with `presses_in_cycle` = the "
         "count at the moment of the unlock (can be 0 or less than the target) "
