@@ -129,10 +129,14 @@ class BME280:
 
 
 # SGP30: TVOC + eCO2 (I2C 0x58), from device/tests/test_sgp30.py (#30)
+# Baseline and humidity compensation (#86): Sensirion SGP30 datasheet.
 
 SGP30_ADDR = 0x58
 SGP30_IAQ_INIT = (0x20, 0x03)        # start the air-quality algorithm
 SGP30_MEASURE_IAQ = (0x20, 0x08)     # one measurement: eCO2 + TVOC
+SGP30_GET_BASELINE = (0x20, 0x15)    # read the learned baseline: eCO2, TVOC
+SGP30_SET_BASELINE = (0x20, 0x1E)    # restore it (after IAQ_INIT): TVOC, eCO2
+SGP30_SET_HUMIDITY = (0x20, 0x61)    # absolute humidity for the compensation
 
 
 def _crc8(data):
@@ -145,12 +149,22 @@ def _crc8(data):
     return crc
 
 
-def _sgp30_command(bus, cmd, wait_s, words=0):
-    """Send a 2-byte command, wait, read `words` 16-bit values (each with CRC).
+def _words_with_crc(words):
+    """16-bit values -> bytes to send: high byte, low byte, CRC for each value."""
+    data = []
+    for word in words:
+        high, low = (word >> 8) & 0xFF, word & 0xFF
+        data += [high, low, _crc8([high, low])]
+    return data
+
+
+def _sgp30_command(bus, cmd, wait_s, words=0, send=()):
+    """Send a 2-byte command (plus the 16-bit values in `send`), wait, read
+    `words` 16-bit values (each with CRC).
 
     Raises OSError if the sensor does not answer, ValueError on a CRC error.
     """
-    bus.i2c_rdwr(i2c_msg.write(SGP30_ADDR, list(cmd)))
+    bus.i2c_rdwr(i2c_msg.write(SGP30_ADDR, list(cmd) + _words_with_crc(send)))
     time.sleep(wait_s)
     if words == 0:
         return []
@@ -179,6 +193,37 @@ def read_sgp30(bus):
     """
     eco2_ppm, tvoc_ppb = _sgp30_command(bus, SGP30_MEASURE_IAQ, 0.012, words=2)
     return tvoc_ppb, eco2_ppm
+
+
+def get_sgp30_baseline(bus):
+    """The baseline the SGP30 has learned. Returns (eco2_base, tvoc_base)."""
+    eco2_base, tvoc_base = _sgp30_command(bus, SGP30_GET_BASELINE, 0.01, words=2)
+    return eco2_base, tvoc_base
+
+
+def set_sgp30_baseline(bus, eco2_base, tvoc_base):
+    """Restore a saved baseline. Only right after init_sgp30().
+    The SGP30 wants the two values in the opposite order: TVOC first."""
+    _sgp30_command(bus, SGP30_SET_BASELINE, 0.01, send=(tvoc_base, eco2_base))
+
+
+def absolute_humidity(temp_c, humidity_pct):
+    """Absolute humidity in g/m3 from temperature (C) and relative humidity (%).
+    Formula from the SGP30 datasheet (humidity compensation)."""
+    saturation = 6.112 * math.exp(17.62 * temp_c / (243.12 + temp_c))   # hPa
+    return 216.7 * (humidity_pct / 100.0 * saturation) / (273.15 + temp_c)
+
+
+def humidity_word(abs_humidity):
+    """g/m3 -> the SGP30's 16-bit format: 8 bits before and 8 bits after the
+    point (e.g. 11.5 g/m3 -> 0x0B80). 0 would turn the compensation off, so
+    the smallest value sent is 1/256 g/m3."""
+    return max(1, min(0xFFFF, round(abs_humidity * 256)))
+
+
+def set_sgp30_humidity(bus, abs_humidity):
+    """Send the absolute humidity (g/m3). The SGP30 uses it until the next one."""
+    _sgp30_command(bus, SGP30_SET_HUMIDITY, 0.01, send=(humidity_word(abs_humidity),))
 
 
 # LED bar: Grove LED Bar v2.0 (MY9221), from device/tests/test_button_ledbar.py (#28)
