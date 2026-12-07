@@ -120,7 +120,7 @@ Used by the web page. **Login** = needs the cookie from `POST /login`, else `401
 - FastAPI also serves the web page (`frontend/`) and the OpenAPI docs (`/docs`), on the same server as the API.
 - For now, `/api/dashboard` covers what `/presses/summary` and `/history/{field}` were planned for (presses per day, sensor history). Those two are not built yet.
 - `from` / `to` are ISO 8601 UTC timestamps. Charts show the last 24 h by default; a picker switches to 7 d or 30 d.
-- Live gauges and status: the web pages poll `/status` and `/conditions` every 10 s (`REFRESH_SECONDS` in `index.html`, `GAUGE_REFRESH_MS` in `dashboard.html`, at the top of the page script). `dashboard.html` loads `/api/dashboard` (the charts) only on opening and when the range changes.
+- Live gauges and status: the web page polls `/status` and `/conditions` every 10 s (`GAUGE_REFRESH_MS` at the top of the page script in `index.html`). It loads `/api/dashboard` (the charts) only on opening and when the range changes, and `/report` for the #45 charts.
 
 ## Analytics report
 
