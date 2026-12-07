@@ -51,6 +51,7 @@ class Settings:
     daily_press_cap: int  # max. accepted presses per day (Europe/Madrid)
     presses_per_plant: int  # accepted presses needed to unlock one plant
     max_future_skew_seconds: int  # how far a timestamp may be ahead of the server clock
+    max_unlock_delay_seconds: int  # an older press that earns a plant opens nothing (visitor gone)
 
     # Database (InfluxDB 2, runs in Docker on the Pi, see deploy/compose.yaml)
     db_url: str
@@ -65,6 +66,14 @@ class Settings:
     api_port: int
     # Folder for the log files (backend.log). See app/logging_setup.py.
     log_dir: Path
+
+    # Web page login (#60): one shared login. Only the password HASH is in
+    # .env (made with scripts/hash_password.py), never the password itself.
+    # Empty = nobody can log in (app/auth.py logs an ERROR at start-up).
+    # Already set on the Pi: don't replace it there (changes it for everyone).
+    operator_username: str
+    # repr=False, like db_token: never shown in logs or error messages.
+    operator_password_hash: str = field(repr=False)
 
     # MQTT broker (Mosquitto, runs in Docker on the Pi, port bound to 127.0.0.1)
     broker_host: str = "localhost"
@@ -89,6 +98,7 @@ def load_settings() -> Settings:
         daily_press_cap=_get_int("DAILY_PRESS_CAP", 50),
         presses_per_plant=_get_int("PRESSES_PER_PLANT", 10),
         max_future_skew_seconds=_get_int("MAX_FUTURE_SKEW_SECONDS", 300),
+        max_unlock_delay_seconds=_get_int("MAX_UNLOCK_DELAY_SECONDS", 120),
         db_url=_get_str("DB_URL", "http://localhost:8086"),
         db_org=_get_str("DB_ORG", "pollinator-station"),
         db_bucket=_get_str("DB_BUCKET", "pollinator"),
@@ -97,6 +107,9 @@ def load_settings() -> Settings:
         api_host=_get_str("API_HOST", "0.0.0.0"),
         api_port=_get_int("API_PORT", 8000),
         log_dir=_get_log_dir(),
+        # No defaults: they only exist in .env on the Pi.
+        operator_username=_get_str("OPERATOR_USERNAME", ""),
+        operator_password_hash=_get_str("OPERATOR_PASSWORD_HASH", ""),
         broker_host=_get_str("BROKER_HOST", "localhost"),
         broker_port=_get_int("BROKER_PORT", 1883),
         soil_dry_pct=_get_int("SOIL_DRY_PCT", 20),

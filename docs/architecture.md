@@ -78,8 +78,9 @@ Nothing else runs from cron. Timed sensor readings happen inside the device scri
 ## Settings and login
 
 - **Editable settings** (cooldown, daily cap, presses per plant) are stored in InfluxDB, measurement `settings`. Each change is a new point. The newest point is the current setting. `.env` gives the start values, used only when there is no `settings` point yet; after that InfluxDB wins and later `.env` changes are ignored (issue #27).
-- **Login**: one shared login for operators and partners. One username and one hashed password in `.env` on the Pi (issue #60). The web page needs a login.
-- **Action log**: login, settings change and manual unlock are logged in measurement `operator_actions`: what and when (not who, because the login is shared).
+- **Login**: one shared login for operators and partners. One username (`OPERATOR_USERNAME`) and one password hash (`OPERATOR_PASSWORD_HASH`, PBKDF2-SHA256, made with `scripts/hash_password.py`) in `.env` on the Pi, never the plain password (issue #60). **Already set on the Pi**; the password is shared privately within the team, never in the repo, chat or wiki. Don't make a new hash on the Pi: that changes the password for everyone. Change it only when the whole team agreed. `POST /login` starts a session: a random token in the cookie `session` (HttpOnly, SameSite=Strict, Path=/, 8 h). The cookie is not Secure because we use plain http: opened directly at `http://<pi-ip>:8000` on the Wi-Fi, the login and the session cookie are sent unencrypted, so anyone on the same network could read them. Fine for the demo on our own network, not for a public network; an SSH tunnel (or https) would encrypt it. Sessions are kept in the back end's memory only, so they end after 8 h or when the back end restarts. Empty or invalid hash → nobody can log in (ERROR "login disabled" in the log at start).
+- **What needs the login**: `GET` / `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Without a valid session → `401 {"detail": "Login required"}`. The read-only endpoints (`/status`, `/conditions`, `/api/dashboard`, `/report`, `/pi-status`) and `/health` are open for now (still to decide); the device endpoints (`/presses`, `/readings`) have no login but are only accepted from the Pi itself (127.0.0.1 / ::1), else `403`.
+- **Action log**: real settings changes (a `PUT /settings` with the same values as now is not logged) and manual unlocks are logged in measurement `operator_actions`: what and when (not who, because the login is shared). Logins are not written there, only to `backend.log`.
 - Possible next step: separate accounts per person, so the log can also record who did what.
 - **Read interval per sensor** comes from `.env` (set after Sprint 1 tests).
 - `.env` is never committed. The repo holds only `.env.example` without real values.
@@ -88,35 +89,60 @@ Nothing else runs from cron. Timed sensor readings happen inside the device scri
 
 All return JSON. Paths and parameters (to confirm). The full list will be in the OpenAPI docs (`/docs`, exported to `docs/openapi.json`, issue #51).
 
-Used by the device script:
+Used by the device script. **Only from the Pi itself** (loopback, 127.0.0.1 / ::1), else `403 {"detail": "Only the device on the Pi may send this"}`: the back end listens on `0.0.0.0` for the web page, and without this anyone on the same Wi-Fi could send presses and earn plants. The device script uses `API_URL=http://localhost:8000`; requests through an SSH tunnel also count as local (they need an SSH login to the Pi).
 
 | Method | Path | What it does |
 |---|---|---|
 | POST | `/presses` | One button press with all readings (issue #26). Returns result and progress |
 | POST | `/readings` | Timed sensor readings and passer-by count |
 
-Used by the web page (login required, except `/health`):
+Used by the web page. **Login** = needs the cookie from `POST /login`, else `401`. The page calls these with `fetch()` on the same server, so the browser sends the cookie on its own (`credentials: "same-origin"`, the default).
 
-| Method | Path | Returns / does |
-|---|---|---|
-| GET | `/health` | Back end is running (issue #23) |
-| POST | `/login`, `/logout` | Shared login / logout (issue #60) |
-| GET | `/status` | Progress (`count` / `presses_per_plant`), last press, presses today (`presses_today`, since local midnight), station status, locker state |
-| GET | `/conditions` | Latest value of every sensor + good / fair / poor level (issue #32) + `soil_dry` for the "Please water the plants" reminder (#43) |
-| GET | `/api/dashboard?range=24h\|7d\|30d` | Newest value of every sensor + its timestamp, accepted presses per local day (Europe/Madrid), condition series averaged per window: 10 min (24 h) / 1 h (7 d) / 6 h (30 d), times in local time (issue #33) |
-| GET | `/presses/summary?group=day\|hour&from=&to=` | Presses per day or per hour of day, by result |
-| GET | `/history/{field}?from=&to=&every=` | Time series for one sensor field (e.g. `temperature_c`), averaged per `every` (e.g. `15m`) |
-| GET | `/footfall?from=&to=` | Passer-by counts per interval |
-| GET | `/rewards?from=&to=` | Unlocks: time, trigger, presses in cycle |
-| GET | `/pi-status` | Latest Pi health: CPU temperature, load, disk, and when it was measured (issue #38) |
-| GET | `/report` | Averages, medians, trends (issue #44) |
-| GET / PUT | `/settings` | Read / change `cooldown_s`, `daily_cap`, `presses_per_plant` (issue #27). GET → the three values + `presses_per_plant_active` (target of the current round), `source` (`env` / `web`), `changed_at`. PUT: any of the three (partial update); `cooldown_s` ≥ 1, `daily_cap` ≥ 1, `presses_per_plant` 1–10, else `422`; answers like GET. `503` when InfluxDB is down. No login yet (#60) |
-| POST | `/locker/unlock` | Manual unlock |
+| Method | Path | Login | Returns / does |
+|---|---|---|---|
+| POST | `/login` | – | Body `{"username", "password"}`. Right → `{"logged_in": true}` + cookie `session` (8 h). Wrong username or password → `401 {"detail": "Wrong username or password"}` (same for both) (issue #60) |
+| POST | `/logout` | – | Ends the session, deletes the cookie. Always `200 {"logged_in": false}` |
+| GET | `/session` | – | `{"logged_in": true / false}`: show the login form or not |
+| GET / PUT | `/settings` | Login | Read / change `cooldown_s`, `daily_cap`, `presses_per_plant` (issue #27). GET → the three values + `presses_per_plant_active` (target of the current round), `source` (`env` / `web`), `changed_at`. PUT: any of the three (partial update); `cooldown_s` ≥ 1, `daily_cap` ≥ 1, `presses_per_plant` 1–10, else `422`; answers like GET. Takes effect at once, no restart. Same values as now → nothing stored or logged, same answer `503` when InfluxDB is down |
+| POST | `/locker/unlock` | Login | Manual unlock: MQTT `cmd/unlock` with `trigger: manual`, logged in `operator_actions` (`locker_unlock`). Answers `{"sent": true, "command_id": "c-…"}`. Does not change the progress count. `503` when the broker is not connected (nothing sent). If only the log write fails (InfluxDB down): still `200`, ERROR in the log |
+| GET | `/operator-actions?limit=20` | Login | Newest operator actions first: `[{"timestamp", "action", "detail"}]`. `limit` 1–100 (default 20), else `422`. `503` when InfluxDB is down |
+| GET | `/health` | – | Back end is running (issue #23) |
+| GET | `/status` | – | Progress (`count` / `presses_per_plant`), last press, presses today (`presses_today`, since local midnight), station status, locker state |
+| GET | `/conditions` | – | Latest value of every sensor + good / fair / poor level (issue #32) + `soil_dry` for the "Please water the plants" reminder (#43) |
+| GET | `/api/dashboard?range=24h\|7d\|30d` | – | Newest value of every sensor + its timestamp, accepted presses per local day (Europe/Madrid), condition series averaged per window: 10 min (24 h) / 1 h (7 d) / 6 h (30 d), times in local time (issue #33) |
+| GET | `/presses/summary?group=day\|hour&from=&to=` | to decide | Presses per day or per hour of day, by result |
+| GET | `/history/{field}?from=&to=&every=` | to decide | Time series for one sensor field (e.g. `temperature_c`), averaged per `every` (e.g. `15m`) |
+| GET | `/footfall?from=&to=` | to decide | Passer-by counts per interval |
+| GET | `/rewards?from=&to=` | to decide | Unlocks: time, trigger, presses in cycle |
+| GET | `/pi-status` | – | Latest Pi health: CPU temperature, load, disk, and when it was measured (issue #38) |
+| GET | `/report?range=7d\|30d` | – | Analytics report over the last 7 or 30 local days (default `30d`, anything else → `422`): presses per day (total, average, median, best day), median and average presses per clock hour, one entry per day (presses, passers-by, plants, presses per 100 passers-by, sensor averages), sensor averages over the range, Monday-start weeks with the change in presses, plant totals. `503` when InfluxDB is down. See [Analytics report](#analytics-report) (issue #44) |
 
 - FastAPI also serves the web page (`frontend/`) and the OpenAPI docs (`/docs`), on the same server as the API.
 - For now, `/api/dashboard` covers what `/presses/summary` and `/history/{field}` were planned for (presses per day, sensor history). Those two are not built yet.
 - `from` / `to` are ISO 8601 UTC timestamps. Charts show the last 24 h by default; a picker switches to 7 d or 30 d.
-- Live gauges and status: the web pages poll `/status` and `/conditions` every 10 s (`REFRESH_SECONDS` in `index.html`, `GAUGE_REFRESH_MS` in `dashboard.html`, at the top of the page script). `dashboard.html` loads `/api/dashboard` (the charts) only on opening and when the range changes.
+- Live gauges and status: the web page polls `/status` and `/conditions` every 10 s (`GAUGE_REFRESH_MS` at the top of the page script in `index.html`). It loads `/api/dashboard` (the charts) only on opening and when the range changes, and `/report` for the #45 charts.
+
+## Analytics report
+
+`GET /report?range=7d|30d` (issue #44, user story #8). InfluxDB only sums or averages per hour or per day (`backend/app/storage.py`); the statistics are done in Python (`backend/app/analytics.py`, standard `statistics` module). All days and hours are local time (Europe/Madrid, like the daily cap). Numbers have 1 decimal.
+
+**Which days count.** The range is the last 7 or 30 local days, today included (today only so far). `from` / `to` show that range. But days are counted only from `first_day`, the first day with any data (press, reading, passer-by or plant) in the range. Before that day the station was not running yet; counting those days as 0 presses would pull every average and median down. `days_counted` = days from `first_day` to today.
+
+**Missing data.** A count with no data is 0 (no presses, passers-by or plants that day or hour). A sensor average with no data is `null`: no reading is not the same as 0 °C or 0 %.
+
+What each number means:
+
+- `presses.total`: accepted presses in the counted days (rejected presses, cooldown or daily cap, never count).
+- `presses.average_per_day`: `total` / `days_counted`.
+- `presses.median_per_day`: the middle value when the daily presses are sorted: half of the days had fewer, half had more. Unlike the average, one very busy day (a school visit) hardly moves it.
+- `presses.best_day`: the day with the most presses (the earliest one on a tie), `null` if there are none.
+- `by_hour`: 24 entries, one per clock hour (hour 17 = 17:00–17:59). For each hour: the presses in that hour on every counted day (0 if none), then their `median` and `average`. This is "median presses per hour": e.g. median 2 at hour 17 means that on at least half of the days there were 2 or more presses between 17:00 and 18:00. Hours of today that have not started yet are left out. At the summer-time change the clock hour 02:00 happens twice (October; both count for hour 2) or not at all (March; 0).
+- `daily`: one entry per counted day: `presses`, `passersby` (sum of the ultrasonic `motion_count`), `plants_target` (earned by presses), `plants_manual` (manual unlocks), `presses_per_100_passersby` (`presses / passersby × 100`, `null` when no passers-by were counted), and the daily average of every sensor (`temperature_c`, `humidity_pct`, `light_pct`, `pressure_hpa`, `soil_moisture_pct`, `tvoc_ppb`, `eco2_ppm`).
+- `environment_averages`: per sensor, the average of its daily averages (every day weighs the same, also when it had more readings).
+- `weekly`: Monday-to-Sunday weeks, oldest first: `presses`, `passersby`, `plants_target` (earned by presses), `plants_manual` (manual unlocks) and `change_pct`, the change in presses from the week before in %. `partial: true` when fewer than 7 days of that week are counted (this week, or the first week of the range or of the data). `change_pct` only compares two full weeks: it is `null` when this week or the week before is partial (so also for the first week), or when the week before had 0 presses. The front end can show `change_pct` as it is, without its own rule.
+- `plants`: `total_target` and `total_manual` over the counted days.
+
+No uptime or offline numbers: the station status (online, locker) is not stored in InfluxDB (only the newest status, in memory), so there is no history to compute them from.
 
 ## Data flow: one button press
 
@@ -132,13 +158,13 @@ Used by the web page (login required, except `/health`):
 7. The back end answers with the result and the progress (`count` = accepted presses since the last unlock).
 8. If the press was accepted, the back end publishes an LED command (`cmd/led`, QoS 1) with the new level. The device script sets the LED bar.
 9. If `count` reaches `presses_per_plant` of the current round (fixed when the round's first press is accepted):
-   1. The back end publishes an unlock command (`cmd/unlock`, QoS 1) and writes a `rewards` point (`trigger=target`).
+   1. The back end publishes an unlock command (`cmd/unlock`, QoS 1) and writes a `rewards` point (`trigger=target`). Not if the press is older than `MAX_UNLOCK_DELAY_SECONDS` (default 120, sent late from the offline buffer): the visitor has left, so no unlock and no `rewards` point.
    2. The back end resets the count to 0 and publishes an LED command with level 0. The new round gets the current `presses_per_plant` setting, so this command carries its `max`.
    3. The device script unlocks the servo and resets the LED bar. It publishes station status with `locker: open`.
    4. After 60 s the device script locks the latch again and publishes `locker: locked`.
 10. On its next poll, the web page shows the new press, progress and locker state.
 
-Manual unlock: a logged-in user presses the unlock button → `POST /locker/unlock` → the back end logs it in `operator_actions` and writes `rewards` with `trigger=manual` → steps 9.1–9.4.
+Manual unlock: a logged-in user presses the unlock button → `POST /locker/unlock` → the back end publishes `cmd/unlock` (`trigger: manual`), logs it in `operator_actions` (`action: locker_unlock`) and writes `rewards` with `trigger=manual` (`presses_in_cycle` = the count at that moment, can be 0 or less than the target; `presses_per_plant` = the current round's target) → steps 9.3–9.4. The progress count and the LED bar do not change: a manual unlock is not a plant earned by presses. Broker down → `503`, nothing sent, nothing stored. InfluxDB down → still `200` (the cupboard is already opening), the missing `rewards` / `operator_actions` point is logged as an error.
 
 The MVP does not detect whether a plant was taken.
 
@@ -149,7 +175,7 @@ Commands use QoS 1, so the device may receive the same command twice. Each comma
 - **Timed readings**: the device script reads each sensor at its own interval (from `.env`, set after Sprint 1 tests) and sends `POST /readings`. The back end writes `environment` and `footfall` points.
 - **Station status**: the device script publishes its status (QoS 0, retained) when it changes and on start. Its MQTT last will sets `online: false` if it disconnects.
 - **Pi health**: cron starts the Pi status script every 5 min. It publishes CPU temperature, load and disk (QoS 0). The back end writes a `pi_status` point.
-- **Settings change**: a logged-in user changes a setting on the web page → `PUT /settings` → new `settings` point (`source=web`) + `operator_actions` point, written together. `cooldown_s` and `daily_cap` apply to the next press. `presses_per_plant` applies from the next round, never in the middle of one: if the count is 0 it applies at once and the back end sends `cmd/led` with level 0 and the new `max`; otherwise the current round keeps its old target until the plant is earned, and the LED command with level 0 after that unlock carries the new `max`. (Login: #60, not built yet.)
+- **Settings change**: a logged-in user changes a setting on the web page → `PUT /settings` (login required, #60) → new `settings` point (`source=web`) + `operator_actions` point, written together. If no value actually changed, nothing is written (no `settings` point, no `operator_actions` point) and the answer is the same as `GET /settings`. `cooldown_s` and `daily_cap` apply to the next press. `presses_per_plant` applies from the next round, never in the middle of one: if the count is 0 it applies at once and the back end sends `cmd/led` with level 0 and the new `max`; otherwise the current round keeps its old target until the plant is earned, and the LED command with level 0 after that unlock carries the new `max`. No restart needed.
 - **First start**: on the first request, if there is no `settings` point for the station, the back end stores the `.env` start values (`source=env`). Not at start-up, so the back end also starts while InfluxDB is down.
 - **Back-end start / restart**: the back end restores the current progress (`count`) and the target of the current round from the `progress_count` and `presses_per_plant` fields of the newest `presses` point, so a restart does not lose progress toward the next plant, and a changed setting still waits for the next round.
 - **Back end not reachable**: the device script first saves every press and reading in a CSV file on the Pi (`OFFLINE_BUFFER_FILE`) and removes it only after the back end has answered, so while FastAPI or InfluxDB is down nothing is lost (also over a restart): the messages are sent later, oldest first, with their original timestamp, and the LED bar shows an error pattern until the buffer is empty (#83).

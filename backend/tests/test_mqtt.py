@@ -97,7 +97,7 @@ def test_rejected_presses_send_nothing(client, broker):
     assert broker.published == []
 
 
-def test_daily_cap_press_sends_nothing(client, broker):
+def test_daily_cap_press_sends_nothing(logged_in, client, broker):
     # Cap 1 so the 2nd press (after the cooldown) hits the daily cap.
     assert client.put("/settings", json={"daily_cap": 1}).status_code == 200
     client.post("/presses", json=make_press("2026-11-20T11:00:00Z"))

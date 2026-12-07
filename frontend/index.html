@@ -8,12 +8,14 @@
   Dashboard (merged): #33 dashboard + #35 web page v1 + #45 comparisons and patterns + #46 map view.
   Served by FastAPI at "/" (StaticFiles). ECharts and Leaflet are kept in this folder (no CDN).
   Data:
-  - GET /status      { count, presses_per_plant, presses_today, plants_planted, last_press }
+  - GET /status      { count, presses_per_plant, presses_today, last_press, online, locker }
   - GET /conditions  { readings, pollinator_conditions, air_quality, soil_dry }
   - GET /api/dashboard?range=24h|7d|30d  ->
-      { latest, presses_per_day:[{date,count}], conditions:{key:[{time,value}]},
-        presses_by_hour:[{hour,count}], passersby_per_day:[{date,count}],
-        hourly:[{time,presses,temperature_c,humidity_pct,tvoc_ppb,eco2_ppm}] }
+      { latest, presses_per_day:[{date,count}], conditions:{key:[{time,value}]} }
+  - GET /report?range=7d|30d (#44, used by the #45 charts; 24h uses 7d) ->
+      { by_hour:[{hour,median,average}],
+        daily:[{date,presses,passersby,temperature_c,humidity_pct,tvoc_ppb,eco2_ppm,...}],
+        plants:{total_target,total_manual} }
   - Static map files: data/stations.geojson
   - Open with ?demo to see sample values without the backend.
 -->
@@ -157,6 +159,7 @@
 
     <div class="status">
       <span id="source-pill" class="pill warn">Connecting…</span>
+      <span id="station-state">Station: – · Locker: –</span>
       <span id="last-data">Last reading: –</span>
       <span id="last-refresh">Last refresh: –</span>
     </div>
@@ -194,7 +197,7 @@
     <section aria-labelledby="h-cmp">
       <h2 id="h-cmp">Sightings vs conditions</h2>
       <div class="charts" id="compare-grid"></div>
-      <p class="note">Each dot is one hour: the condition on the horizontal axis, the sightings in that hour on the vertical axis.</p>
+      <p class="note">Each dot is one day: the day's average condition on the horizontal axis, the sightings that day on the vertical axis.</p>
     </section>
 
     <section aria-labelledby="h-cond">
@@ -220,6 +223,7 @@
 
 <script>
 const API_URL = "/api/dashboard", CONDITIONS_URL = "/conditions", STATUS_URL = "/status", LOGIN_URL = "/login";
+const REPORT_URL = "/report";   // #44: by_hour, daily (presses, passers-by, sensor averages), plants
 let TARGET = 10;                          // sightings per plant (= number of LEDs)
 const GAUGE_REFRESH_MS = 10000, STALE_AFTER_MS = 120000;
 const DEMO = new URLSearchParams(location.search).has("demo");
@@ -242,6 +246,7 @@ const HINTS = {
 };
 
 let currentRange = "24h";
+let plantsPlanted = null;   // plants in the last 30 days, from GET /report
 const gaugeCharts = {}, condCharts = {}, cmpCharts = {};
 let pressesChart, hoursChart, passChart;
 const $ = id => document.getElementById(id);
@@ -300,6 +305,14 @@ function showLastReading(ts) {
   if (!ts) { el.textContent = "Last reading: unknown"; return; }
   const t = new Date(ts), old = Date.now() - t.getTime() > STALE_AFTER_MS;
   el.textContent = "Last reading: " + t.toLocaleTimeString() + (old ? " (old data: is the station running?)" : "");
+}
+
+// Station and locker state from GET /status (newest MQTT status, #41).
+// online / locker are null until the device script has sent a status.
+function showStationState(st) {
+  const online = !st || st.online == null ? "unknown" : (st.online ? "online" : "offline");
+  const locker = !st || !st.locker ? "unknown" : st.locker;   // "open" or "locked"
+  $("station-state").textContent = "Station: " + online + " · Locker: " + locker;
 }
 
 // ---- hero: LEDs, presses today, plants planted ----
@@ -484,6 +497,26 @@ function buildDemoData(range) {
   };
 }
 
+// ---- #45 charts from GET /report (range 7d or 30d; 24h shows the last 7 days) ----
+async function loadReport(range) {
+  try {
+    const r30 = await getJson(`${REPORT_URL}?range=30d`);
+    const r = range === "30d" ? r30 : await getJson(`${REPORT_URL}?range=7d`);
+    const daily = r.daily || [];
+    renderPassersby(daily.map(d => ({ date:d.date, count:d.passersby })),
+                    daily.map(d => ({ date:d.date, count:d.presses })));
+    // average presses in each clock hour over the counted days
+    const hasPresses = daily.some(d => d.presses > 0);
+    renderHours(hasPresses ? (r.by_hour || []).map(h => ({ hour:h.hour, count:h.average })) : []);
+    renderCompare(daily.map(d => ({ ...d, time:d.date })));   // one dot per day
+    plantsPlanted = r30.plants ? r30.plants.total_target + r30.plants.total_manual : null;
+  } catch (e) {
+    renderPassersby([], []); renderHours([]); renderCompare([]);
+    plantsPlanted = null;
+  }
+  $("planted").textContent = plantsPlanted != null ? plantsPlanted : "–";
+}
+
 // ---- loading ----
 async function getJson(url) {
   const res = await fetch(url, { cache:"no-store", credentials:"same-origin" });
@@ -504,6 +537,7 @@ async function loadDashboard(range, onlyGauges) {
       renderPresses(d.presses_per_day); renderPassersby(d.passersby_per_day, d.presses_per_day);
       renderHours(d.presses_by_hour); renderCompare(d.hourly); renderConditions(d.conditions);
     }
+    showStationState({ online: true, locker: "locked" });
     setSource("Demo data (?demo)", "warn");
     return;
   }
@@ -517,8 +551,8 @@ async function loadDashboard(range, onlyGauges) {
       const data = await getJson(`${API_URL}?range=${encodeURIComponent(range)}`);
       const latest = data.latest || {};
       renderGauges(latest); showLastReading(latest.timestamp);
-      renderPresses(data.presses_per_day); renderPassersby(data.passersby_per_day, data.presses_per_day);
-      renderHours(data.presses_by_hour); renderCompare(data.hourly); renderConditions(data.conditions);
+      renderPresses(data.presses_per_day); renderConditions(data.conditions);
+      loadReport(range);   // #45 charts and plants, from GET /report
     }
     setBanner(""); setSource(`Live · ${range}`);
   } catch (err) {
@@ -527,9 +561,13 @@ async function loadDashboard(range, onlyGauges) {
     setSource("API unavailable", "bad");
   }
   try {
-    renderLeds(await getJson(STATUS_URL));
+    const st = await getJson(STATUS_URL);
+    st.plants_planted = plantsPlanted;   // /status has no plant count: it comes from /report
+    renderLeds(st);
+    showStationState(st);
   } catch (e) {
     renderLeds(null);
+    showStationState(null);
     if (!e.auth) {
       setBanner("The database is not answering: the values on this page may be out of date.");
       setSource("Database unavailable", "bad");
