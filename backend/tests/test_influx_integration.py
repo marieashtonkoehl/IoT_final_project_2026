@@ -187,6 +187,37 @@ def test_reading_with_real_influxdb(client, influx_store):
 
 
 
+def test_report_with_real_influxdb(client, influx_store):
+    """GET /report (#44): the four report queries give the right LOCAL days and hours.
+
+    Server clock (conftest): Tue 1 Dec 12:00Z = 13:00 Madrid. Settings: cooldown
+    10 s, 3 presses per plant, so the 3rd accepted press earns a plant and
+    stores a `rewards` point (trigger target) at the server time (1 Dec).
+    """
+    for time in ["2026-11-30T10:00:00Z", "2026-11-30T10:00:05Z",  # 2nd: cooldown, not counted
+                 "2026-11-30T10:00:20Z", "2026-11-30T10:00:40Z"]:
+        client.post("/presses", json=make_press(time))
+    for time, temp, passersby in [("2026-11-30T09:00:00Z", 10.0, 4), ("2026-11-30T15:00:00Z", 20.0, 6)]:
+        body = {"station_id": "deusto-ria-01", "timestamp": time,
+                "temperature_c": temp, "motion_count": passersby, "interval_s": 600}
+        assert client.post("/readings", json=body).status_code == 200
+    # 23:30Z on 29 Nov is already 30 Nov in Madrid: same local day as the rest.
+    client.post("/readings", json={"station_id": "deusto-ria-01", "timestamp": "2026-11-29T23:30:00Z",
+                                   "motion_count": 2})
+
+    report = client.get("/report", params={"range": "7d"}).json()
+    assert (report["first_day"], report["days_counted"]) == ("2026-11-30", 2)
+    nov_30, dec_1 = report["daily"]
+    assert nov_30["date"] == "2026-11-30"
+    assert (nov_30["presses"], nov_30["passersby"]) == (3, 12)
+    assert nov_30["temperature_c"] == 15.0
+    assert nov_30["presses_per_100_passersby"] == 25.0
+    assert (dec_1["presses"], dec_1["plants_target"]) == (0, 1)
+    # 10:00Z = 11:00 local: 3 on 30 Nov, 0 on 1 Dec.
+    assert report["by_hour"][11] == {"hour": 11, "median": 1.5, "average": 1.5}
+    assert report["plants"] == {"total_target": 1, "total_manual": 0}
+
+
 def test_pi_status_with_real_influxdb(client, influx_store):
     assert client.get("/pi-status").json()["cpu_temp_c"] is None  # empty bucket
     for timestamp, temp in [("2026-11-20T12:00:00Z", 52.3), ("2026-11-20T12:05:00Z", 53.0)]:
