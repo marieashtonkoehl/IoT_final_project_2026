@@ -765,7 +765,8 @@ def get_settings() -> SettingsOut:
         "every further press today gets `daily_cap`.\n\n"
         "Stores a new `settings` point (`source: web`) and an "
         "`operator_actions` point (`action: settings_change`). Answers with "
-        "the new settings. If the count is 0, a new `presses_per_plant` applies "
+        "the new settings. If the values sent are the same as the current "
+        "ones, nothing is stored and the answer is the same as GET. If the count is 0, a new `presses_per_plant` applies "
         "right away and the LED bar gets level 0 with the new max.\n\n"
         + SETTINGS_TEXT
     ),

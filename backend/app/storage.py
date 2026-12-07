@@ -1002,6 +1002,11 @@ def change_settings(
     None = keep the current value (partial update). The values must already
     be checked (models.SettingsIn does that). Returns the new settings.
 
+    If no value actually changes, nothing is written (no settings point, no
+    operator action) and the current settings are returned unchanged: the
+    action log only shows real changes, and `source` / `changed_at` keep
+    pointing at the last real change.
+
     FIRST write, THEN update memory: if InfluxDB is down this raises
     (-> 503) and the old settings stay in use.
     """
@@ -1016,6 +1021,9 @@ def change_settings(
                 old.presses_per_plant if presses_per_plant is None else presses_per_plant
             ),
         }
+        if all(new_values[name] == getattr(old, name) for name in SETTINGS_FIELDS):
+            log.info("Settings sent from the web page are the same as the current ones: nothing stored")
+            return old
         # At least 1 s after the previous point. Why: the env point and a web
         # point are in different series (tag source). If both had the same
         # second (e.g. the very first request is a PUT), "newest" would be a
@@ -1054,13 +1062,16 @@ def get_operator_actions(station_id: str, limit: int) -> List[dict]:
 
 
 def _change_detail(old: CurrentSettings, new_values: Dict[str, int]) -> str:
-    """Text for operator_actions, e.g. "cooldown_s=60 (was 300), daily_cap=40 (was 50)"."""
+    """Text for operator_actions, e.g. "cooldown_s=60 (was 300), daily_cap=40 (was 50)".
+
+    Only called when at least one value changed (see change_settings).
+    """
     changes = [
         f"{name}={new_values[name]} (was {getattr(old, name)})"
         for name in SETTINGS_FIELDS
         if new_values[name] != getattr(old, name)
     ]
-    return ", ".join(changes) if changes else "no change"
+    return ", ".join(changes)
 
 
 def get_progress(station_id: str) -> Tuple[int, int]:

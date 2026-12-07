@@ -44,7 +44,7 @@ def test_cookie_flags(client):
     assert "samesite=strict" in parts
     assert "path=/" in parts
     assert f"max-age={8 * 3600}" in parts
-    assert "secure" not in parts  # plain http through the SSH tunnel
+    assert "secure" not in parts  # plain http (see set_session_cookie)
 
 
 @pytest.mark.parametrize(

@@ -125,6 +125,28 @@ def test_put_writes_an_operator_action(client, store):
     assert action["time"] == stored(store, "settings")[-1]["time"]
 
 
+def test_put_with_same_values_stores_and_logs_nothing(client, store):
+    before = client.get("/settings").json()  # first use: the env point
+    settings_points = len(stored(store, "settings"))
+
+    response = client.put("/settings", json={"cooldown_s": 10, "daily_cap": 5, "presses_per_plant": 3})
+
+    assert response.status_code == 200
+    assert response.json() == before  # same as GET: source and changed_at unchanged
+    assert len(stored(store, "settings")) == settings_points
+    assert client.get("/operator-actions").json() == []
+
+
+def test_real_change_after_no_change_is_still_logged(client):
+    client.put("/settings", json={"cooldown_s": 60})
+    client.put("/settings", json={"cooldown_s": 60})  # same again: not logged
+
+    actions = client.get("/operator-actions").json()
+    assert [(a["action"], a["detail"]) for a in actions] == [
+        ("settings_change", "cooldown_s=60 (was 10)")
+    ]
+
+
 def test_new_settings_point_is_always_newer_than_the_previous(client, store):
     # Fixed test clock: the env point and both web points would share a second.
     client.put("/settings", json={"cooldown_s": 60})

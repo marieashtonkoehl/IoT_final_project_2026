@@ -178,9 +178,12 @@ def set_session_cookie(response: Response, token: str) -> None:
     HttpOnly: the page's JavaScript cannot read it (so a script injected
     into the page cannot steal it). SameSite=Strict: the browser sends it only
     with requests from our own page, never from another site.
-    Not Secure: we use plain http through an SSH tunnel (the tunnel
-    encrypts it). A Secure cookie would only be sent over https, so the login
-    would not work. Add secure=True if the page is ever served over https.
+    Not Secure, because we use plain http (a Secure cookie is only sent over
+    https, so the login would not work). Opened directly at
+    http://<pi-ip>:8000 on the Wi-Fi, the login and this cookie are sent
+    unencrypted: anyone on the same network could read them. Fine for the
+    demo on our own network, not for a public network. An SSH tunnel (or
+    https) would encrypt it. Add secure=True if the page is ever served over https.
     """
     response.set_cookie(
         key=COOKIE_NAME,
