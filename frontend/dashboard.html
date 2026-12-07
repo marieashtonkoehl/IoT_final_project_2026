@@ -96,6 +96,12 @@
   .chart-box.tall { height: 260px; }
   .nodata { display: none; text-align: center; color: var(--muted); padding: 70px 0; font-size: .9rem; }
   footer { text-align: center; color: var(--muted); font-size: .85rem; margin-top: 36px; }
+
+  /* Issue #45 styles */
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .stats .big { font-size: 2.4rem; font-weight: 700; }
+  .note { color: var(--muted); font-size: .85rem; }
+  .explain { color: var(--muted); font-size: .9rem; margin: 0 0 12px; }
 </style>
 </head>
 <body>
@@ -150,6 +156,45 @@
     <div class="charts" id="conditions-grid"></div>
   </section>
 
+  <section aria-labelledby="h-patterns">
+    <h2 id="h-patterns">Plants and passers-by</h2>
+    <div class="stats">
+      <div class="card">
+        <div class="card-title">Plants unlocked</div>
+        <div class="big" id="plants-total">-</div>
+        <div class="note" id="plants-note"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Passers-by counted</div>
+        <div class="big" id="passers-total">-</div>
+        <div class="note" id="passers-note"></div>
+      </div>
+    </div>
+    <div class="charts">
+      <div class="card">
+        <div class="card-title">Sightings by hour of day</div>
+        <div class="chart-box" id="pat-hours"></div>
+        <div class="nodata" id="pat-hours-nodata">No sightings in this period.</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Plants unlocked per day</div>
+        <div class="chart-box" id="pat-plants"></div>
+        <div class="nodata" id="pat-plants-nodata">No plants unlocked in this period.</div>
+      </div>
+      <div class="card">
+        <div class="card-title">Passers-by by hour of day</div>
+        <div class="chart-box" id="pat-passers"></div>
+        <div class="nodata" id="pat-passers-nodata">No passers-by counted in this period.</div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-cond-pat">
+    <h2 id="h-cond-pat">Do people press more in some conditions?</h2>
+    <p class="explain">Bars: share of sightings in each range. Line: share of the time the station spent in that range. Where the bars are above the line, people pressed more than expected. Indicative only: it shows when, not why.</p>
+    <div class="charts" id="pattern-conditions"></div>
+  </section>
+
   <footer>Deusto ADIoT 2026/27 · a sighting becomes a plant</footer>
 </div>
 
@@ -201,8 +246,6 @@ function initContainers() {
   buildLeds(TARGET);
   const resizeAll = () => [...Object.values(gaugeCharts), ...Object.values(condCharts), pressesChart].forEach(c => c.resize());
   window.addEventListener("resize", resizeAll);
-  // The cards were added one by one, so the first charts were sized while the
-  // grid had fewer cards (too wide). Resize all once the final layout is drawn.
   requestAnimationFrame(resizeAll);
 }
 
@@ -222,7 +265,6 @@ function buildLeds(n) {
   leds.innerHTML = "";
   for (let i = 0; i < n; i++) { const d = document.createElement("span"); d.className = "led"; leds.appendChild(d); }
 }
-// st = answer of GET /status: { count, presses_per_plant, last_press }
 function renderLeds(st) {
   if (!st) { $("led-text").textContent = "Progress not available"; $("plants").textContent = ""; return; }
   const n = Number(st.presses_per_plant) || TARGET;
@@ -337,8 +379,6 @@ async function getJson(url) {
   return res.json();
 }
 
-// "Please water the plants" box (#43): only when the back end says the soil is dry.
-// false or null (no soil value) -> hidden.
 function showWater(soilDry) {
   $("lvl-water").hidden = soilDry !== true;
 }
@@ -350,15 +390,18 @@ async function loadDashboard(range, onlyGauges) {
     renderLevel("lvl-pollinators", d.levels.pollinators, "Temperature, light and humidity");
     renderLevel("lvl-air", d.levels.air, "TVOC and eCO2");
     showWater(true);
-    if (!onlyGauges) { renderLeds({ count: 7, presses_per_plant: 10, last_press: new Date().toISOString() }); renderPresses(d.presses_per_day); renderConditions(d.conditions); }
+    if (!onlyGauges) {
+      renderLeds({ count: 7, presses_per_plant: 10, last_press: new Date().toISOString() });
+      renderPresses(d.presses_per_day);
+      renderConditions(d.conditions);
+      loadPatterns(range);
+    }
     setSource("Demo data (?demo=1)", "warn");
     return;
   }
 
   try {
     if (onlyGauges) {
-      // Every 10 s: only the newest values. /conditions is small; /api/dashboard
-      // would send all the chart data again.
       const c = await getJson(CONDITIONS_URL);
       renderGauges(c.readings); showLastReading(c.readings && c.readings.timestamp);
     } else {
@@ -393,6 +436,160 @@ async function loadDashboard(range, onlyGauges) {
     renderLevel("lvl-air", null, "Levels not available");
     showWater(null);
   }
+  if (!onlyGauges) loadPatterns(range);
+}
+
+// ---- patterns (issue #45) ----
+const PATTERNS_URL = "/api/patterns"; // -> { by_hour, plants, footfall, conditions }
+const COND_PATTERNS = [
+  { key: "temperature_c", label: "temperature", unit: "°C" },
+  { key: "humidity_pct", label: "humidity", unit: "%" },
+  { key: "tvoc_ppb", label: "TVOC", unit: "ppb" },
+  { key: "eco2_ppm", label: "eCO2", unit: "ppm" }
+];
+const patternCharts = {};
+const chartFor = id => patternCharts[id] || (patternCharts[id] = echarts.init($(id)));
+window.addEventListener("resize", () => Object.values(patternCharts).forEach(c => c.resize()));
+
+function initPatterns() {
+  for (const c of COND_PATTERNS) {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `<div class="card-title">Sightings and time by ${c.label} (${c.unit})</div>
+      <div class="chart-box" id="pat-${c.key}"></div>
+      <div class="nodata" id="pat-nodata-${c.key}">Not enough data in this period.</div>`;
+    $("pattern-conditions").appendChild(card);
+  }
+}
+
+const axisStyle = () => ({
+  axisLabel: { color: css("--muted") },
+  axisLine: { lineStyle: { color: css("--line") } }
+});
+
+function drawBars(id, nodataId, labels, values, color, name) {
+  const has = (values || []).some(v => Number(v) > 0);
+  $(nodataId).style.display = has ? "none" : "block";
+  $(id).style.display = has ? "block" : "none";
+  if (!has) return;
+  const ch = chartFor(id);
+  ch.resize();
+  ch.setOption({
+    tooltip: { trigger: "axis" },
+    textStyle: { color: css("--ink") },
+    grid: { left: 40, right: 12, top: 12, bottom: 26 },
+    xAxis: { type: "category", data: labels, ...axisStyle() },
+    yAxis: {
+      type: "value",
+      minInterval: 1,
+      axisLabel: { color: css("--muted") },
+      splitLine: { lineStyle: { color: css("--line") } }
+    },
+    series: [{
+      name,
+      type: "bar",
+      data: values,
+      barMaxWidth: 26,
+      itemStyle: { color, borderRadius: [6, 6, 0, 0] }
+    }]
+  });
+}
+
+function drawCondition(c, rows) {
+  const id = `pat-${c.key}`, nd = `pat-nodata-${c.key}`, has = Array.isArray(rows) && rows.length > 0;
+  $(nd).style.display = has ? "none" : "block";
+  $(id).style.display = has ? "block" : "none";
+  if (!has) return;
+  const ch = chartFor(id);
+  ch.resize();
+  ch.setOption({
+    tooltip: { trigger: "axis", valueFormatter: v => v + "%" },
+    textStyle: { color: css("--ink") },
+    legend: { top: 0, textStyle: { color: css("--muted") } },
+    grid: { left: 44, right: 12, top: 34, bottom: 26 },
+    xAxis: { type: "category", data: rows.map(r => r.bin), ...axisStyle() },
+    yAxis: {
+      type: "value",
+      axisLabel: { color: css("--muted"), formatter: "{value}%" },
+      splitLine: { lineStyle: { color: css("--line") } }
+    },
+    series: [
+      {
+        name: "% of sightings",
+        type: "bar",
+        data: rows.map(r => r.presses_pct),
+        barMaxWidth: 26,
+        itemStyle: { color: css("--pollen"), borderRadius: [6, 6, 0, 0] }
+      },
+      {
+        name: "% of time",
+        type: "line",
+        data: rows.map(r => r.time_pct),
+        showSymbol: true,
+        lineStyle: { width: 2.5, color: css("--petal") },
+        itemStyle: { color: css("--petal") }
+      }
+    ]
+  });
+}
+
+function renderPatterns(d) {
+  const hh = list => (list || []).map(h => String(h.hour).padStart(2, "0"));
+  drawBars("pat-hours", "pat-hours-nodata", hh(d.by_hour), (d.by_hour || []).map(h => h.count), css("--pollen"), "Sightings");
+
+  const pl = d.plants || {};
+  $("plants-total").textContent = pl.earned ?? "-";
+  $("plants-note").textContent = pl.manual
+    ? `plus ${pl.manual} opened by hand · unlocked by sightings`
+    : "unlocked by sightings";
+  drawBars("pat-plants", "pat-plants-nodata", (pl.per_day || []).map(x => x.date), (pl.per_day || []).map(x => x.count), css("--meadow"), "Plants unlocked");
+
+  const ff = d.footfall || {};
+  $("passers-total").textContent = ff.total ?? "-";
+  $("passers-note").textContent = ff.presses_per_100 == null
+    ? "nobody counted yet"
+    : `${ff.presses_per_100} sightings per 100 passers-by`;
+  drawBars("pat-passers", "pat-passers-nodata", hh(ff.by_hour), (ff.by_hour || []).map(h => h.count), css("--petal"), "Passers-by");
+
+  for (const c of COND_PATTERNS) drawCondition(c, (d.conditions || {})[c.key]);
+}
+
+function buildDemoPatterns() {
+  const rnd = (a, b) => Math.floor(a + Math.random() * (b - a));
+  const hours = Array.from({ length: 24 }, (_, h) => ({ hour: h, count: h >= 9 && h <= 19 ? rnd(2, 11) : 0 }));
+  const bins = (start, w, n) => Array.from({ length: n }, (_, i) => ({
+    bin: `${start + i * w}-${start + (i + 1) * w}`,
+    presses_pct: +(Math.random() * 35).toFixed(1),
+    time_pct: +(Math.random() * 35).toFixed(1)
+  }));
+  return {
+    by_hour: hours,
+    plants: {
+      earned: 3,
+      manual: 1,
+      per_day: [{ date: "2026-12-02", count: 1 }, { date: "2026-12-03", count: 2 }]
+    },
+    footfall: {
+      total: 412,
+      presses_per_100: 8.7,
+      by_hour: hours.map(h => ({ hour: h.hour, count: h.count * 4 }))
+    },
+    conditions: {
+      temperature_c: bins(12, 2, 6),
+      humidity_pct: bins(40, 10, 6),
+      tvoc_ppb: bins(0, 100, 5),
+      eco2_ppm: bins(400, 100, 5)
+    }
+  };
+}
+
+async function loadPatterns(range) {
+  if (DEMO) { renderPatterns(buildDemoPatterns()); return; }
+  try {
+    renderPatterns(await getJson(`${PATTERNS_URL}?range=${encodeURIComponent(range)}`));
+  } catch (e) {
+    /* the banner from loadDashboard already explains what is wrong */
+  }
 }
 
 document.querySelectorAll(".range button").forEach(btn => btn.addEventListener("click", () => {
@@ -402,6 +599,7 @@ document.querySelectorAll(".range button").forEach(btn => btn.addEventListener("
 }));
 
 initContainers();
+initPatterns();
 loadDashboard(currentRange, false);
 setInterval(() => loadDashboard(currentRange, true), GAUGE_REFRESH_MS);
 </script>
