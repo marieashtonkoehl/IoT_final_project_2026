@@ -123,3 +123,13 @@ def test_older_file_without_a_new_column_still_loads(tmp_path):
                                  "timestamp": "2026-12-04T10:00:05Z", "light_pct": 45.0}
     # the file now has the current header
     assert path.read_text(encoding="utf-8").splitlines()[0] == ",".join(COLUMNS)
+
+
+def test_full_buffer_drops_a_reading_before_a_press(tmp_path):
+    buffer = new_buffer(tmp_path, max_rows=2)
+    buffer.add("/presses", PRESS)
+    buffer.add("/readings", READING)
+    assert buffer.add("/readings", dict(READING, timestamp="2026-12-04T10:00:09Z")) is True
+    after_restart = new_buffer(tmp_path, max_rows=2)
+    assert after_restart.first()[0] == "/presses"      # the press is kept
+    assert len(after_restart) == 2
