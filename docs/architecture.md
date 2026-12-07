@@ -116,6 +116,7 @@ Used by the web page. **Login** = needs the cookie from `POST /login`, else `401
 | GET | `/rewards?from=&to=` | to decide | Unlocks: time, trigger, presses in cycle |
 | GET | `/pi-status` | – | Latest Pi health: CPU temperature, load, disk, and when it was measured (issue #38) |
 | GET | `/report?range=7d\|30d` | – | Analytics report over the last 7 or 30 local days (default `30d`, anything else → `422`): presses per day (total, average, median, best day), median and average presses per clock hour, one entry per day (presses, passers-by, plants, presses per 100 passers-by, sensor averages), sensor averages over the range, Monday-start weeks with the change in presses, plant totals. `503` when InfluxDB is down. See [Analytics report](#analytics-report) (issue #44) |
+| GET | `/air-quality` | – | Newest official outdoor air quality of Open Data Euskadi station `OFFICIAL_AQ_STATION` (default `60` = MAZARREDO, Bilbao): `level` (e.g. `Muy buena`), `pollutants`, `measured_at`, `cached`, `stale`, `error`, `disclaimer`. Cached for `AQ_CACHE_SECONDS` (default 30 min); API down → old value with `stale: true`, or `available: false`. Always `200` (issue #47) |
 
 - FastAPI also serves the web page (`frontend/`) and the OpenAPI docs (`/docs`), on the same server as the API.
 - For now, `/api/dashboard` covers what `/presses/summary` and `/history/{field}` were planned for (presses per day, sensor history). Those two are not built yet.

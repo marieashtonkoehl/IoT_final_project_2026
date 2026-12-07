@@ -24,9 +24,10 @@ from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Res
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import analytics, auth, logging_setup, mqtt, rules, storage
+from app import air_quality, analytics, auth, logging_setup, mqtt, rules, storage
 from app.config import REPO_ROOT, settings
 from app.models import (
+    AirQualityOut,
     HealthOut,
     LoginIn,
     OperatorActionOut,
@@ -595,6 +596,32 @@ def get_pi_status() -> PiStatusOut:
         disk_used_pct=latest.get("disk_used_pct"),
     )
 
+@app.get(
+    "/air-quality",
+    response_model=AirQualityOut,
+    tags=["web page"],
+    summary="Official outdoor air quality near Deusto (Open Data Euskadi)",
+    description=(
+        "Newest hourly official air quality of the station `OFFICIAL_AQ_STATION` "
+        "(default `60` = MAZARREDO, Bilbao) from Open Data Euskadi (#47): the "
+        "station's level (e.g. `Muy buena`, `Buena`) and the pollutant values. "
+        "Kept in memory for `AQ_CACHE_SECONDS` (default 1800).\n\n"
+        "Open Data Euskadi down or slow: the last value with `stale: true`, or "
+        "`available: false` with `error` if there is none yet. Still `200`: "
+        "the official data is extra information. A failed fetch is not retried "
+        "for 2 min.\n\n"
+        "Official outdoor data, published hourly with a delay of a few hours: "
+        "not directly comparable to the station's own sensor.\n\n"
+        "No login needed (read-only)."
+    ),
+)
+def get_air_quality() -> AirQualityOut:
+    data = air_quality.get_official_air_quality(
+        url=settings.official_aq_url,
+        station=settings.official_aq_station,
+        cache_seconds=settings.aq_cache_seconds,
+    )
+    return AirQualityOut(**data)
 
 # Operations (#60): login, manual unlock, action log
 

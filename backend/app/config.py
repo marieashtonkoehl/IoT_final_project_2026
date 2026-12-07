@@ -82,6 +82,11 @@ class Settings:
     # Soil moisture (%) below which the web page asks to water the plants (#43)
     soil_dry_pct: int = 20
 
+    # Official outdoor air quality from Open Data Euskadi (#47), see app/air_quality.py
+    official_aq_url: str = "https://api.euskadi.eus/air-quality"
+    official_aq_station: str = "60"  # MAZARREDO, Bilbao (next to the Guggenheim)
+    aq_cache_seconds: int = 1800
+
 
 def _get_log_dir() -> Path:
     """LOG_DIR from .env. Empty = logs/ in the repo root; relative = from the repo root."""
@@ -113,6 +118,9 @@ def load_settings() -> Settings:
         broker_host=_get_str("BROKER_HOST", "localhost"),
         broker_port=_get_int("BROKER_PORT", 1883),
         soil_dry_pct=_get_int("SOIL_DRY_PCT", 20),
+        official_aq_url=_get_str("OFFICIAL_AQ_URL", "https://api.euskadi.eus/air-quality"),
+        official_aq_station=_get_str("OFFICIAL_AQ_STATION", "60"),
+        aq_cache_seconds=_get_int("AQ_CACHE_SECONDS", 1800),
     )
 
 

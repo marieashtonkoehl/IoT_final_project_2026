@@ -12,7 +12,7 @@ Sensor fields are all optional and may be `null`: a sensor that fails sends
 """
 
 from datetime import date, datetime, timezone
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -540,3 +540,40 @@ class ReportOut(BaseModel):
     )
     weekly: List[ReportWeekOut] = Field(description="Oldest first.")
     plants: ReportPlantsOut
+
+
+# Official outdoor air quality (#47): GET /air-quality
+
+
+class AirQualityOut(BaseModel):
+    """Answer to `GET /air-quality`: newest official air quality from Open Data Euskadi."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "available": True,
+                    "station": "MAZARREDO",
+                    "level": "Muy buena",
+                    "measured_at": "2026-12-07T14:00:00Z",
+                    "pollutants": {"NO2": 26.0, "PM10": 11.0, "PM2,5": 9.0, "SO2": 5.0},
+                    "cached": False,
+                    "stale": False,
+                    "error": None,
+                    "disclaimer": "Official outdoor air quality data provided by Open Data Euskadi ...",
+                }
+            ]
+        }
+    )
+
+    available: bool = Field(description="True if there is a value (fresh or old).")
+    station: Optional[str] = Field(default=None, description="Station name, e.g. MAZARREDO.")
+    level: Optional[str] = Field(
+        default=None, description="Official level of the station, in Spanish (e.g. Muy buena, Buena, Regular)."
+    )
+    measured_at: Optional[str] = Field(default=None, description="Hour of the value (UTC), as sent by Open Data Euskadi.")
+    pollutants: Dict[str, float] = Field(default_factory=dict, description="Pollutant name -> value (µg/m3, CO in mg/m3).")
+    cached: bool = Field(default=False, description="True if the answer comes from the cache.")
+    stale: bool = Field(default=False, description="True if the newest fetch failed and an older value is shown.")
+    error: Optional[str] = Field(default=None, description="Why there is no fresh value, else null.")
+    disclaimer: str = Field(description="Text the page should show next to the value.")
