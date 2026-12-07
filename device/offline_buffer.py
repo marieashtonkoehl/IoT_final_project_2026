@@ -156,6 +156,15 @@ class OfflineBuffer:
             self._rewrite()
         return False
 
+    def _drop_oldest(self):
+        """Buffer full: drop the oldest reading. A press is only dropped
+        when no reading is left to drop."""
+        for i, (path, _) in enumerate(self._rows):
+            if path == "/readings":
+                del self._rows[i]
+                return
+        self._rows.popleft()
+
     def remove_first(self, item):
         """Remove `item` after the back end answered. Only if it is still the oldest
         (it may have been dropped meanwhile because the buffer was full)."""
