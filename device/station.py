@@ -473,7 +473,8 @@ class ApiSender:
     def send(self, path, body):
         with self.cond:
             if self.buffer.add(path, body):
-                log.warning("Offline buffer full (%d): dropped the oldest waiting message.",
+                log.warning("Offline buffer full (%d): dropped the oldest waiting reading "
+                            "(a press only if no reading was left).",
                             BUFFER_MAX)
             self.cond.notify()
 
