@@ -25,7 +25,7 @@ Endpoints, messages and measurements → [docs/architecture.md](../docs/architec
 | `app/rules.py` | Cooldown, daily cap (Europe/Madrid day) and presses-per-plant decisions |
 | `app/storage.py` | Writes presses, readings, Pi health, settings and operator actions to InfluxDB and reads them back (last accepted press, presses today, progress count, current settings). Keeps the progress and the current settings in memory. Also has a small in-memory store used by the tests |
 | `app/mqtt.py` | MQTT client (paho-mqtt): receives station status (kept in memory for `GET /status`) and Pi health (stored in `pi_status`), sends LED and unlock commands. Reconnects on its own |
-| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT` (start values only, see below), `MAX_FUTURE_SKEW_SECONDS`, `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`, `API_HOST` / `API_PORT` and `LOG_DIR` from the repo-root `.env` |
+| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT` (start values only, see below), `MAX_FUTURE_SKEW_SECONDS`, `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`,`API_HOST` / `API_PORT`, `SOIL_DRY_PCT` and `LOG_DIR` from the repo-root `.env` |
 | `app/__main__.py` | `python -m app`: starts the server with `API_HOST` / `API_PORT` from `.env`. Used by the systemd service |
 | `app/logging_setup.py` | Log to the console and to `logs/backend.log` (rotated at 1 MB, 5 old files). Runs once at start-up |
 | `tests/` | pytest tests |
