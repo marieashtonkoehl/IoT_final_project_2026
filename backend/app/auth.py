@@ -2,7 +2,9 @@
 
 - The username and a password HASH are in .env (OPERATOR_USERNAME,
   OPERATOR_PASSWORD_HASH). Never the plain password. Make the hash with
-  scripts/hash_password.py.
+  scripts/hash_password.py. On the Pi they are already set and the password
+  was shared privately within the team: don't make a new one there (it
+  would change the password for everyone).
 - POST /login checks them and starts a session: a random token, kept in
   memory here, and sent to the browser as the cookie `session`.
 - Endpoints that need a login use the FastAPI dependency `require_login`.
@@ -97,12 +99,13 @@ def check_login_config() -> None:
     if not settings.operator_username or not settings.operator_password_hash:
         log.error(
             "OPERATOR_USERNAME or OPERATOR_PASSWORD_HASH is empty in .env: login disabled. "
-            "Make a hash with scripts/hash_password.py"
+            "On the Pi: restore the team's lines in .env (don't make a new password). "
+            "Elsewhere: make a hash with scripts/hash_password.py"
         )
     elif _parse_hash(settings.operator_password_hash) is None:
         log.error(
             "OPERATOR_PASSWORD_HASH in .env is not a valid hash: login disabled. "
-            "Make a new one with scripts/hash_password.py"
+            "Check that the line was pasted whole, in single quotes"
         )
 
 

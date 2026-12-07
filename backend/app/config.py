@@ -69,6 +69,7 @@ class Settings:
     # Web page login (#60): one shared login. Only the password HASH is in
     # .env (made with scripts/hash_password.py), never the password itself.
     # Empty = nobody can log in (app/auth.py logs an ERROR at start-up).
+    # Already set on the Pi: don't replace it there (changes it for everyone).
     operator_username: str
     # repr=False, like db_token: never shown in logs or error messages.
     operator_password_hash: str = field(repr=False)
