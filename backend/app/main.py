@@ -638,12 +638,16 @@ def get_session(session: Optional[str] = Cookie(default=None)) -> SessionOut:
     summary="Open the plant cupboard (manual unlock)",
     description=(
         "Sends the MQTT unlock command (`cmd/unlock`, `trigger: manual`); the "
-        "device opens the latch and locks it again after 60 s. Logged in "
-        "`operator_actions` (`action: locker_unlock`).\n\n"
+        "device opens the latch and locks it again after "
+        "`LATCH_RELOCK_SECONDS` (default 60 s). Logged in "
+        "`operator_actions` (`action: locker_unlock`), and stored as a "
+        "`rewards` point (`trigger: manual`) with `presses_in_cycle` = the "
+        "count at the moment of the unlock (can be 0 or less than the target) "
+        "and `presses_per_plant` = the target of the current round.\n\n"
         "Does NOT change the progress toward the next plant (count stays as it is).\n\n"
-        "503 if the MQTT broker is not connected (nothing sent). If only the "
-        "log entry cannot be written (InfluxDB down), the answer is still 200: "
-        "the cupboard was already opened.\n\n"
+        "503 if the MQTT broker is not connected (nothing sent, nothing stored). "
+        "If the `rewards` point or the log entry cannot be written (InfluxDB "
+        "down), the answer is still 200: the cupboard was already opened.\n\n"
         "**Login required** (`POST /login`), else 401."
     ),
     responses={
@@ -674,8 +678,20 @@ def unlock_locker() -> UnlockOut:
 
     # A manual unlock is an operator action, not a plant earned by presses:
     # the progress count and the LED bar stay as they are.
-    # TODO(#41): storage.save_reward(station_id, "manual", ...) once #41 is merged
 
+    # A `rewards` point for every unlock command SENT (#41, #111), here with
+    # trigger "manual". presses_in_cycle = the count at this moment (can be 0
+    # or less than the target), presses_per_plant = the current round's target.
+    # The cupboard is already opening, so a database problem never becomes an
+    # error answer: log it and go on. get_progress is inside the try because
+    # it reads InfluxDB the first time it is used (e.g. after a restart).
+    try:
+        count, round_target = storage.get_progress(station_id)
+        storage.save_reward(station_id, "manual", count, round_target)
+    except storage.StorageUnavailable as error:
+        log.error("Manual unlock %s sent but rewards point not saved: %s", command_id, error)
+
+    # Written even if the rewards point above failed: the two are independent.
     try:
         storage.save_operator_action(station_id, "locker_unlock", "manual unlock")
     except storage.StorageUnavailable as error:

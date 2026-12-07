@@ -192,6 +192,10 @@ InfluxDB 2, in Docker on the Pi. It is the only database.
 |---|---|---|---|
 | `rewards` | `station_id`, `trigger` (`target` / `manual`) | `presses_in_cycle` (int, count)<br/>`presses_per_plant` (int, count) | Each time the back end sends an unlock command |
 
+- `trigger=target`: the count reached the target (`POST /presses`). `presses_in_cycle` = `presses_per_plant` = the round that just ended.
+- `trigger=manual`: an operator pressed the unlock button (`POST /locker/unlock`). `presses_in_cycle` = the count at the moment of the unlock (can be 0 or less than the target; the round goes on), `presses_per_plant` = the current round's target.
+- Plants earned by visitors = points with `trigger=target` only. A manual unlock opens the cupboard, but it is not a plant earned by presses.
+
 ### `pi_status`
 
 | Measurement | Tags | Fields (type, unit) | Written when |

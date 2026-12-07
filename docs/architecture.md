@@ -142,7 +142,7 @@ Used by the web page. **Login** = needs the cookie from `POST /login`, else `401
    4. After 60 s the device script locks the latch again and publishes `locker: locked`.
 10. On its next poll, the web page shows the new press, progress and locker state.
 
-Manual unlock: a logged-in user presses the unlock button → `POST /locker/unlock` → the back end publishes `cmd/unlock` (`trigger: manual`), logs it in `operator_actions` (`action: locker_unlock`) and, once #41 is merged, writes `rewards` with `trigger=manual` → steps 9.3–9.4 (the device script does not act on `cmd/unlock` yet: #41). The progress count and the LED bar do not change: a manual unlock is not a plant earned by presses. Broker down → `503`, nothing sent.
+Manual unlock: a logged-in user presses the unlock button → `POST /locker/unlock` → the back end publishes `cmd/unlock` (`trigger: manual`), logs it in `operator_actions` (`action: locker_unlock`) and writes `rewards` with `trigger=manual` (`presses_in_cycle` = the count at that moment, can be 0 or less than the target; `presses_per_plant` = the current round's target) → steps 9.3–9.4. The progress count and the LED bar do not change: a manual unlock is not a plant earned by presses. Broker down → `503`, nothing sent, nothing stored. InfluxDB down → still `200` (the cupboard is already opening), the missing `rewards` / `operator_actions` point is logged as an error.
 
 The MVP does not detect whether a plant was taken.
 
