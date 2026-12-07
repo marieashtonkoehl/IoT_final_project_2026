@@ -31,9 +31,10 @@ LOCKED = "locked"
 
 
 class Locker:
-    def __init__(self, latch, relock_seconds, on_change=None):
+    def __init__(self, latch, relock_seconds, on_change=None, retry_seconds=5):
         self.latch = latch                  # sensors.Latch, or None if the servo is missing
         self.relock_seconds = relock_seconds
+        self.retry_seconds = retry_seconds  # after a servo error: try to lock again after this
         self.on_change = on_change          # called with "open" / "locked" (station status)
         self.state = LOCKED
         self._cond = threading.Condition()
