@@ -78,7 +78,12 @@ INT_FIELDS = {
     "presses_per_plant",
     "cooldown_s",
     "daily_cap",
+    # `rewards` (#41)
+    "presses_in_cycle",
 }
+
+# The two ways a plant can be earned (tag `trigger` of `rewards`).
+REWARD_TRIGGERS = {"target", "manual"}
 
 # The three editable settings (#27), in the order they are shown.
 SETTINGS_FIELDS = ["cooldown_s", "daily_cap", "presses_per_plant"]
@@ -215,6 +220,27 @@ def operator_action_record(station_id: str, action: str, detail: str, time: date
         "tags": {"station_id": station_id, "action": action},
         # Text field, like press_id: not in INT_FIELDS / FLOAT_FIELDS on purpose.
         "fields": {"detail": detail},
+        "time": time,
+    }
+
+
+def reward_record(
+    station_id: str, trigger: str, presses_in_cycle: int, presses_per_plant: int, time: datetime
+) -> dict:
+    """The `rewards` point: one unlock command sent (#41).
+
+    trigger: "target" (count reached) or "manual" (unlock button, #60).
+    Any other value is a bug in the caller: it would start a new tag value
+    (a new series) that no query looks for.
+    """
+    if trigger not in REWARD_TRIGGERS:
+        raise ValueError(f"Unknown reward trigger '{trigger}' (expected target or manual)")
+    return {
+        "measurement": "rewards",
+        "tags": {"station_id": station_id, "trigger": trigger},
+        "fields": clean_fields(
+            {"presses_in_cycle": presses_in_cycle, "presses_per_plant": presses_per_plant}
+        ),
         "time": time,
     }
 
@@ -1105,6 +1131,22 @@ def save_press(press: PressIn, result: str, progress_count: int, presses_per_pla
     presses_per_plant = target of the round this press belongs to.
     """
     _store().write([press_record(press, result, progress_count, presses_per_plant)])
+
+
+def save_reward(
+    station_id: str, trigger: str, presses_in_cycle: int, presses_per_plant: int
+) -> None:
+    """Write one `rewards` point: the back end has just sent an unlock command.
+
+    trigger: "target" (POST /presses) or "manual" (POST /locker/unlock, #60).
+    presses_in_cycle = accepted presses in the round that ended (e.g. 10),
+    presses_per_plant = that round's target. Time = now, whole seconds
+    (InfluxDB keeps seconds, WritePrecision.S).
+    """
+    time = now_utc().replace(microsecond=0)
+    _store().write(
+        [reward_record(station_id, trigger, presses_in_cycle, presses_per_plant, time)]
+    )
 
 
 def save_reading(reading: ReadingIn) -> None:

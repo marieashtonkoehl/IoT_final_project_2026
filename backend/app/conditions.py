@@ -2,6 +2,7 @@
 
 pollinator_level:  conditions for pollinators from temperature, light, humidity.
 air_quality_level: air quality from TVOC and eCO2 (SGP30 sensor).
+soil_is_dry:       "please water the plants" reminder from the soil moisture (#43).
 """
 
 GOOD, FAIR, POOR, UNKNOWN = "good", "fair", "poor", "unknown"
@@ -84,3 +85,14 @@ def air_quality_level(tvoc_ppb=None, eco2_ppm=None):
         None if tvoc_ppb is None else _max_level(tvoc_ppb, TVOC_PPB),
         None if eco2_ppm is None else _max_level(eco2_ppm, ECO2_PPM),
     ])
+
+
+def soil_is_dry(soil_moisture_pct, dry_pct):
+    """True if the soil is drier than `dry_pct` (%): "please water the plants" (#43).
+
+    None if there is no soil value (no reading yet, or the sensor failed):
+    then the web page shows nothing instead of a wrong reminder.
+    """
+    if soil_moisture_pct is None:
+        return None
+    return soil_moisture_pct < dry_pct

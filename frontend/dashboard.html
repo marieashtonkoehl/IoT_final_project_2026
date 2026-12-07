@@ -73,6 +73,10 @@
   .level.good { background: var(--good-bg); border-color: var(--good); } .level.good .icon { background: var(--good); } .level.good .value { color: var(--good); }
   .level.fair { background: var(--fair-bg); border-color: var(--fair); } .level.fair .icon { background: var(--fair); } .level.fair .value { color: var(--fair); }
   .level.poor { background: var(--poor-bg); border-color: var(--poor); } .level.poor .icon { background: var(--poor); } .level.poor .value { color: var(--poor); }
+  /* "Please water the plants" (#43): only shown while the soil is dry */
+  .level[hidden] { display: none; }
+  .level.water .icon { background: none; clip-path: none; width: auto; height: auto; font-size: 2.2rem; line-height: 1; }
+  .level.water .value { font-size: 1.4rem; }
 
   /* status */
   .status { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; font-size: .85rem; color: var(--muted); margin: 0 0 26px 4px; }
@@ -118,11 +122,13 @@
     <div class="levels">
       <div class="level" id="lvl-pollinators"><span class="icon" aria-hidden="true"></span><div><div class="name">Good for pollinators?</div><div class="value">–</div><div class="why">Temperature, light and humidity</div></div></div>
       <div class="level" id="lvl-air"><span class="icon" aria-hidden="true"></span><div><div class="name">Air quality</div><div class="value">–</div><div class="why">TVOC and eCO2</div></div></div>
+      <div class="level fair water" id="lvl-water" role="status" hidden><span class="icon" aria-hidden="true">💧</span><div><div class="name">Soil moisture</div><div class="value">Please water the plants</div><div class="why">The soil at the station is dry.</div></div></div>
     </div>
   </div>
 
   <div class="status">
     <span id="source-pill" class="pill warn">Connecting…</span>
+    <span id="station-state">Station: – · Locker: –</span>
     <span id="last-data">Last reading: –</span>
     <span id="last-refresh">Last refresh: –</span>
   </div>
@@ -153,7 +159,7 @@
 const API_URL = "/api/dashboard";      // -> { range, latest (+ timestamp), presses_per_day, conditions }
 const CONDITIONS_URL = "/conditions";  // -> good/fair/poor levels
 const LOGIN_URL = "/login";
-const STATUS_URL = "/status";          // -> { count, presses_per_plant, last_press }
+const STATUS_URL = "/status";          // -> { count, presses_per_plant, last_press, online, locker, ... }
 let TARGET = 10;                     // sightings needed to unlock one plant (= number of LEDs)
 const GAUGE_REFRESH_MS = 10000;
 const STALE_AFTER_MS = 120000;
@@ -209,6 +215,14 @@ function showLastReading(ts) {
   if (!ts) { el.textContent = "Last reading: unknown"; return; }
   const t = new Date(ts), old = Date.now() - t.getTime() > STALE_AFTER_MS;
   el.textContent = "Last reading: " + t.toLocaleTimeString() + (old ? " (old data: is the station running?)" : "");
+}
+
+// Station and locker state from GET /status (newest MQTT status, #41).
+// online / locker are null until the device script has sent a status.
+function showStationState(st) {
+  const online = !st || st.online == null ? "unknown" : (st.online ? "online" : "offline");
+  const locker = !st || !st.locker ? "unknown" : st.locker;   // "open" or "locked"
+  $("station-state").textContent = "Station: " + online + " · Locker: " + locker;
 }
 
 // ---- hero LEDs ----
@@ -332,16 +346,25 @@ async function getJson(url) {
   return res.json();
 }
 
+// "Please water the plants" box (#43): only when the back end says the soil is dry.
+// false or null (no soil value) -> hidden.
+function showWater(soilDry) {
+  $("lvl-water").hidden = soilDry !== true;
+}
+
 async function loadDashboard(range, onlyGauges) {
   if (DEMO) {
     const d = buildDemoData(range);
     renderGauges(d.latest); showLastReading(d.latest.timestamp);
     renderLevel("lvl-pollinators", d.levels.pollinators, "Temperature, light and humidity");
     renderLevel("lvl-air", d.levels.air, "TVOC and eCO2");
+    showWater(true);
     if (!onlyGauges) { renderLeds({ count: 7, presses_per_plant: 10, last_press: new Date().toISOString() }); renderPresses(d.presses_per_day); renderConditions(d.conditions); }
+    showStationState({ online: true, locker: "locked" });
     setSource("Demo data (?demo=1)", "warn");
     return;
   }
+
   try {
     if (onlyGauges) {
       // Every 10 s: only the newest values. /conditions is small; /api/dashboard
@@ -361,21 +384,27 @@ async function loadDashboard(range, onlyGauges) {
     setSource("API unavailable", "bad");
   }
   try {
-    renderLeds(await getJson(STATUS_URL));
+    const st = await getJson(STATUS_URL);
+    renderLeds(st);
+    showStationState(st);
   } catch (e) {
     renderLeds(null);
+    showStationState(null);
     if (!e.auth) {
       setBanner("The database is not answering: the values on this page may be out of date.");
       setSource("Database unavailable", "bad");
     }
   }
   try {
-    const lv = readLevels(await getJson(CONDITIONS_URL));
+    const c = await getJson(CONDITIONS_URL);
+    const lv = readLevels(c);
     renderLevel("lvl-pollinators", lv.pollinators, "Temperature, light and humidity");
     renderLevel("lvl-air", lv.air, "TVOC and eCO2");
+    showWater(c.soil_dry);
   } catch (e) {
     renderLevel("lvl-pollinators", null, "Levels not available");
     renderLevel("lvl-air", null, "Levels not available");
+    showWater(null);
   }
 }
 

@@ -51,6 +51,7 @@ class Settings:
     daily_press_cap: int  # max. accepted presses per day (Europe/Madrid)
     presses_per_plant: int  # accepted presses needed to unlock one plant
     max_future_skew_seconds: int  # how far a timestamp may be ahead of the server clock
+    max_unlock_delay_seconds: int  # an older press that earns a plant opens nothing (visitor gone)
 
     # Database (InfluxDB 2, runs in Docker on the Pi, see deploy/compose.yaml)
     db_url: str
@@ -78,6 +79,9 @@ class Settings:
     broker_host: str = "localhost"
     broker_port: int = 1883
 
+    # Soil moisture (%) below which the web page asks to water the plants (#43)
+    soil_dry_pct: int = 20
+
 
 def _get_log_dir() -> Path:
     """LOG_DIR from .env. Empty = logs/ in the repo root; relative = from the repo root."""
@@ -94,6 +98,7 @@ def load_settings() -> Settings:
         daily_press_cap=_get_int("DAILY_PRESS_CAP", 50),
         presses_per_plant=_get_int("PRESSES_PER_PLANT", 10),
         max_future_skew_seconds=_get_int("MAX_FUTURE_SKEW_SECONDS", 300),
+        max_unlock_delay_seconds=_get_int("MAX_UNLOCK_DELAY_SECONDS", 120),
         db_url=_get_str("DB_URL", "http://localhost:8086"),
         db_org=_get_str("DB_ORG", "pollinator-station"),
         db_bucket=_get_str("DB_BUCKET", "pollinator"),
@@ -107,6 +112,7 @@ def load_settings() -> Settings:
         operator_password_hash=_get_str("OPERATOR_PASSWORD_HASH", ""),
         broker_host=_get_str("BROKER_HOST", "localhost"),
         broker_port=_get_int("BROKER_PORT", 1883),
+        soil_dry_pct=_get_int("SOIL_DRY_PCT", 20),
     )
 
 
