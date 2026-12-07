@@ -70,6 +70,9 @@ class Settings:
     broker_host: str = "localhost"
     broker_port: int = 1883
 
+    # Soil moisture (%) below which the web page asks to water the plants (#43)
+    soil_dry_pct: int = 20
+
 
 def _get_log_dir() -> Path:
     """LOG_DIR from .env. Empty = logs/ in the repo root; relative = from the repo root."""
@@ -96,6 +99,7 @@ def load_settings() -> Settings:
         log_dir=_get_log_dir(),
         broker_host=_get_str("BROKER_HOST", "localhost"),
         broker_port=_get_int("BROKER_PORT", 1883),
+        soil_dry_pct=_get_int("SOIL_DRY_PCT", 20),
     )
 
 
