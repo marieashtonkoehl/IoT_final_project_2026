@@ -145,7 +145,7 @@ class OfflineBuffer:
                         "in the file (add it to COLUMNS in offline_buffer.py).",
                         ", ".join(sorted(unknown)))
         if len(self._rows) >= self.max_rows:
-            self._rows.popleft()
+            self._drop_oldest()
             self._rows.append(item)
             self._rewrite()             # the dropped row must leave the file too
             return True
