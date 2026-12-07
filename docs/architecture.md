@@ -102,7 +102,7 @@ Used by the web page (login required, except `/health`):
 | GET | `/health` | Back end is running (issue #23) |
 | POST | `/login`, `/logout` | Shared login / logout (issue #60) |
 | GET | `/status` | Progress (`count` / `presses_per_plant`), last press, presses today (`presses_today`, since local midnight), station status, locker state |
-| GET | `/conditions` | Latest value of every sensor + good / fair / poor level (issue #32) |
+| GET | `/conditions` | Latest value of every sensor + good / fair / poor level (issue #32) + `soil_dry` for the "Please water the plants" reminder (#43) |
 | GET | `/api/dashboard?range=24h\|7d\|30d` | Newest value of every sensor + its timestamp, accepted presses per local day (Europe/Madrid), condition series averaged per window: 10 min (24 h) / 1 h (7 d) / 6 h (30 d), times in local time (issue #33) |
 | GET | `/presses/summary?group=day\|hour&from=&to=` | Presses per day or per hour of day, by result |
 | GET | `/history/{field}?from=&to=&every=` | Time series for one sensor field (e.g. `temperature_c`), averaged per `every` (e.g. `15m`) |
