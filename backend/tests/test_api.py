@@ -278,7 +278,7 @@ def test_reading_in_the_future_is_rejected(client, store, clock):
     assert store.records == []
 
 
-def test_rules_use_message_time_not_arrival_time(client):
+def test_rules_use_message_time_not_arrival_time(logged_in, client):
     # Like buffered presses sent after an outage: they arrive at the same
     # moment, but their timestamps are 10 minutes apart (cooldown 300 s).
     assert client.put("/settings", json={"cooldown_s": 300}).status_code == 200

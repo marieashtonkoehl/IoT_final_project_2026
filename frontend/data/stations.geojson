@@ -1,0 +1,45 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Deusto riverside path",
+        "park": "Campus, banks of the Ría",
+        "status": "active",
+        "phase": "MVP 5 campus pilot",
+        "station_id": "deusto-ria-01"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [-2.9455, 43.2710]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Parque de la Ribera / Zorrotzaurre",
+        "park": "Ría riverside candidate (proposed; subject to Ayuntamiento approval)",
+        "status": "planned",
+        "phase": "MVP 6 city pilot"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [-2.9520, 43.2745]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Abandoibarra / Parque de la Ría",
+        "park": "Central riverside green corridor candidate (proposed; subject to Ayuntamiento approval)",
+        "status": "planned",
+        "phase": "MVP 7 expansion"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [-2.9380, 43.2665]
+      }
+    }
+  ]
+}

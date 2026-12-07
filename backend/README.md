@@ -23,14 +23,16 @@ Endpoints, messages and measurements → [docs/architecture.md](../docs/architec
 | `app/main.py` | Creates the FastAPI app, defines the endpoints, serves `frontend/` at `/` |
 | `app/models.py` | Pydantic models: the JSON the API accepts and returns (as in `docs/data-model.md`) |
 | `app/rules.py` | Cooldown, daily cap (Europe/Madrid day) and presses-per-plant decisions |
-| `app/storage.py` | Writes presses, readings, Pi health, settings and operator actions to InfluxDB and reads them back (last accepted press, presses today, progress count, current settings). Keeps the progress and the current settings in memory. Also has a small in-memory store used by the tests |
+| `app/storage.py` | Writes presses, readings, Pi health, rewards (unlocks), settings and operator actions to InfluxDB and reads them back (last accepted press, presses today, progress count, current settings). Keeps the progress and the current settings in memory. Also has a small in-memory store used by the tests |
 | `app/mqtt.py` | MQTT client (paho-mqtt): receives station status (kept in memory for `GET /status`) and Pi health (stored in `pi_status`), sends LED and unlock commands. Reconnects on its own |
-| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT` (start values only, see below), `MAX_FUTURE_SKEW_SECONDS`, `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`,`API_HOST` / `API_PORT`, `SOIL_DRY_PCT` and `LOG_DIR` from the repo-root `.env` |
+| `app/air_quality.py` | Official outdoor air quality from Open Data Euskadi (#47): fetches the last 24 h of the station `OFFICIAL_AQ_STATION`, keeps the newest hour in memory (`AQ_CACHE_SECONDS`), old value or error when the API is down |
+| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT` (start values only, see below), `MAX_FUTURE_SKEW_SECONDS`, `MAX_UNLOCK_DELAY_SECONDS`, `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`, `API_HOST` / `API_PORT`, `SOIL_DRY_PCT`, `LOG_DIR` and `OPERATOR_USERNAME` / `OPERATOR_PASSWORD_HASH` from the repo-root `.env` |
+| `app/auth.py` | Web page login (#60): password hash (PBKDF2), sessions in memory (8 h), the `require_login` dependency |
 | `app/__main__.py` | `python -m app`: starts the server with `API_HOST` / `API_PORT` from `.env`. Used by the systemd service |
 | `app/logging_setup.py` | Log to the console and to `logs/backend.log` (rotated at 1 MB, 5 old files). Runs once at start-up |
 | `tests/` | pytest tests |
 
-Endpoints so far: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`, `GET /pi-status`, `GET /settings`, `PUT /settings`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Not done yet: rewards (#41, look for `TODO(InfluxDB)` in `app/main.py`) and the login (#60, look for `TODO(#60)`).
+Endpoints so far: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`, `GET /pi-status`, `GET /report`, `GET /air-quality`, and for the operations page (#60, login required except the first three): `POST /login`, `POST /logout`, `GET /session`, `GET /settings`, `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Each unlock command sent when the target is reached also writes a `rewards` point (`trigger=target`, #41); none when the broker is down. A manual unlock (`POST /locker/unlock`) writes one with `trigger=manual` and the count at that moment (#111); broker down → `503` and no point. A press that earns the plant but is older than `MAX_UNLOCK_DELAY_SECONDS` (default 120, sent late from the offline buffer, #83) sends no unlock and writes no `rewards` point: the visitor has left.
 
 ## How to run
 
@@ -163,11 +165,14 @@ pytest -v tests/test_influx_integration.py
 - The rules use the `timestamp` in the message, not the server clock. A timestamp more than `MAX_FUTURE_SKEW_SECONDS` (default 300) ahead of the server clock gets `422` and is not stored, because one press dated in the future would block all later presses (cooldown). Past timestamps are always fine (the device script may send buffered presses later).
 - Every press is stored in `presses`, also rejected ones (tag `result`). Readings go to `environment` and `footfall`. `null` sensor values are left out of the point.
 - After a restart, the progress count comes back from `progress_count` of the newest stored press, and the target of the current round from its `presses_per_plant`. The press that earned a plant is stored with `progress_count` = `presses_per_plant`, which means the next cycle starts at 0.
-- Settings (#27): `GET /settings` / `PUT /settings` (partial update; `cooldown_s` ≥ 1, `daily_cap` ≥ 1, `presses_per_plant` 1–10, else `422`). Current values = newest InfluxDB `settings` point, kept in memory. `cooldown_s` and `daily_cap` apply to the next press; `presses_per_plant` from the next round (at once if the count is 0). Every change also writes an `operator_actions` point. **No login yet (#60).**
-- Quick try:
+- Settings (#27): `GET /settings` / `PUT /settings` (partial update; `cooldown_s` ≥ 1, `daily_cap` ≥ 1, `presses_per_plant` 1–10, else `422`). Current values = newest InfluxDB `settings` point, kept in memory. `cooldown_s` and `daily_cap` apply to the next press; `presses_per_plant` from the next round (at once if the count is 0). Every real change also writes an `operator_actions` point; a `PUT` with the same values as now writes nothing. Login required (#60).
+- `POST /presses` and `POST /readings` are only accepted from the Pi itself (127.0.0.1 / ::1, e.g. the device script with `API_URL=http://localhost:8000`, or curl through the SSH tunnel). From another address → `403`, nothing stored. All other endpoints stay reachable on the network.
+- Login (#60): one shared login. **On the Pi it is already set**: the password was shared privately within the team, so ask the team for it, and don't change `OPERATOR_USERNAME` / `OPERATOR_PASSWORD_HASH` there (a new hash changes the password for everyone and logs everyone out; only when the whole team agreed). For local tests on your laptop, set your own in your own `.env` (hash from `python scripts/hash_password.py`). `POST /login` sets the cookie `session` (8 h, kept in memory: a restart logs everyone out). Without it, the operations endpoints answer `401`.
+- Quick try (curl keeps the cookie in a file outside the repo, so it is never committed):
 
   ```bash
-  curl -X PUT http://localhost:8000/settings -H "Content-Type: application/json" -d '{"cooldown_s": 10}'
+  curl -c /tmp/pollinator-cookies.txt -X POST http://localhost:8000/login -H "Content-Type: application/json" -d '{"username": "YOUR_USERNAME", "password": "YOUR_PASSWORD"}'
+  curl -b /tmp/pollinator-cookies.txt -X PUT http://localhost:8000/settings -H "Content-Type: application/json" -d '{"cooldown_s": 10}'
   ```
 - The day for the daily cap runs from midnight to midnight Europe/Madrid. Timestamps stay in UTC.
 - A press or reading with a different `station_id` than `STATION_ID` gets `400`. A wrong type (e.g. `"temperature_c": "warm"`) or an unknown field (e.g. a typo like `temp_c`) gets `422`.

@@ -19,6 +19,7 @@ from smbus2 import i2c_msg
 BTN_LED_PIN = 5        # D5: LED inside the button
 BTN_PIN = 6            # D5 second pin: button
 US_PIN = 22            # D22: ultrasonic distance sensor (trigger and echo on one pin)
+SERVO_PIN = 12         # PWM port (GPIO12): servo latch of the plant locker
 LIGHT_CH = 0           # A0
 SOIL_CH = 2            # A2
 I2C_BUS = 1
@@ -359,3 +360,29 @@ class PasserByCounter:
             if self.someone_there and self.far_streak >= self.LEAVE_READINGS:
                 self.someone_there = False
         return False
+
+
+# Servo latch of the plant locker (#41), angles and timing from device/tests/test_servo.py (#22)
+
+LATCH_LOCKED_ANGLE = 0   # degrees: locker closed (adjust after testing)
+LATCH_OPEN_ANGLE = 90    # degrees: locker open
+SERVO_MOVE = 0.6         # seconds the servo needs to get there
+
+
+class Latch:
+    """The servo. move() turns it, waits until it arrived, then stops the
+    signal (detach): no jitter and no humming while it waits."""
+
+    def __init__(self):
+        from gpiozero import AngularServo
+        # Typical hobby servo: 0.5 ms = 0 degrees, 2.5 ms = 180 degrees
+        self.servo = AngularServo(SERVO_PIN, min_angle=0, max_angle=180,
+                                  min_pulse_width=0.0005, max_pulse_width=0.0025)
+
+    def move(self, open_):
+        self.servo.angle = LATCH_OPEN_ANGLE if open_ else LATCH_LOCKED_ANGLE
+        time.sleep(SERVO_MOVE)
+        self.servo.detach()
+
+    def close(self):
+        self.servo.close()

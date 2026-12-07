@@ -34,6 +34,7 @@ from urllib3.exceptions import HTTPError
 from app.config import settings
 from app.models import PiHealthIn, PressIn, ReadingIn
 from app.rules import LOCAL_TZ  # the "day" of the daily cap: Europe/Madrid
+from app.rules import start_of_local_day_utc
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +79,12 @@ INT_FIELDS = {
     "presses_per_plant",
     "cooldown_s",
     "daily_cap",
+    # `rewards` (#41)
+    "presses_in_cycle",
 }
+
+# The two ways a plant can be earned (tag `trigger` of `rewards`).
+REWARD_TRIGGERS = {"target", "manual"}
 
 # The three editable settings (#27), in the order they are shown.
 SETTINGS_FIELDS = ["cooldown_s", "daily_cap", "presses_per_plant"]
@@ -215,6 +221,27 @@ def operator_action_record(station_id: str, action: str, detail: str, time: date
         "tags": {"station_id": station_id, "action": action},
         # Text field, like press_id: not in INT_FIELDS / FLOAT_FIELDS on purpose.
         "fields": {"detail": detail},
+        "time": time,
+    }
+
+
+def reward_record(
+    station_id: str, trigger: str, presses_in_cycle: int, presses_per_plant: int, time: datetime
+) -> dict:
+    """The `rewards` point: one unlock command sent (#41).
+
+    trigger: "target" (count reached) or "manual" (unlock button, #60).
+    Any other value is a bug in the caller: it would start a new tag value
+    (a new series) that no query looks for.
+    """
+    if trigger not in REWARD_TRIGGERS:
+        raise ValueError(f"Unknown reward trigger '{trigger}' (expected target or manual)")
+    return {
+        "measurement": "rewards",
+        "tags": {"station_id": station_id, "trigger": trigger},
+        "fields": clean_fields(
+            {"presses_in_cycle": presses_in_cycle, "presses_per_plant": presses_per_plant}
+        ),
         "time": time,
     }
 
@@ -380,6 +407,56 @@ class MemoryStore:
 
         return [{"date": d, "count": totals[d]} for d in sorted(totals.keys())]
 
+    # Report (#44): the same rows as the four report queries below.
+
+    def _since(self, measurement: str, station_id: str, start_utc: datetime) -> List[dict]:
+        """Records of one measurement and station at or after `start_utc`."""
+        return [
+            r
+            for r in self.records
+            if r["measurement"] == measurement
+            and r["tags"]["station_id"] == station_id
+            and r["time"] >= start_utc
+        ]
+
+    def presses_per_hour(self, station_id: str, start_utc: datetime) -> List[dict]:
+        totals: Dict[datetime, int] = {}
+        for r in self._since("presses", station_id, start_utc):
+            if r["tags"]["result"] == "accepted":
+                # Start of the hour, like aggregateWindow(every: 1h).
+                hour = r["time"].replace(minute=0, second=0, microsecond=0)
+                totals[hour] = totals.get(hour, 0) + int(r["fields"]["count"])
+        return [{"time": t, "value": totals[t]} for t in sorted(totals)]
+
+    def environment_per_day(self, station_id: str, start_utc: datetime) -> List[dict]:
+        values: Dict[Tuple[datetime, str], List[float]] = {}
+        for r in self._since("environment", station_id, start_utc):
+            # Local midnight in UTC, like aggregateWindow(every: 1d) with the Madrid location.
+            day = start_of_local_day_utc(r["time"])
+            for field, value in r["fields"].items():
+                values.setdefault((day, field), []).append(value)
+        return [
+            {"time": day, "field": field, "value": sum(v) / len(v)}
+            for (day, field), v in sorted(values.items())
+        ]
+
+    def footfall_per_day(self, station_id: str, start_utc: datetime) -> List[dict]:
+        totals: Dict[datetime, int] = {}
+        for r in self._since("footfall", station_id, start_utc):
+            day = start_of_local_day_utc(r["time"])
+            totals[day] = totals.get(day, 0) + int(r["fields"]["motion_count"])
+        return [{"time": t, "value": totals[t]} for t in sorted(totals)]
+
+    def rewards_per_day(self, station_id: str, start_utc: datetime) -> List[dict]:
+        totals: Dict[Tuple[datetime, str], int] = {}
+        for r in self._since("rewards", station_id, start_utc):
+            key = (start_of_local_day_utc(r["time"]), r["tags"]["trigger"])
+            totals[key] = totals.get(key, 0) + 1
+        return [
+            {"time": day, "trigger": trigger, "value": count}
+            for (day, trigger), count in sorted(totals.items())
+        ]
+
     def latest_pi_status(self, station_id: str) -> Optional[dict]:
         points = [
             r
@@ -390,6 +467,19 @@ class MemoryStore:
             return None
         newest = max(points, key=lambda r: r["time"])
         return {"time": newest["time"], **newest["fields"]}
+
+    def operator_actions(self, station_id: str, limit: int) -> List[dict]:
+        points = [
+            r
+            for r in self.records
+            if r["measurement"] == "operator_actions" and r["tags"]["station_id"] == station_id
+        ]
+        # Oldest first (equal times keep the write order), then reversed: newest first.
+        newest_first = list(reversed(sorted(points, key=lambda r: r["time"])))
+        return [
+            {"timestamp": r["time"], "action": r["tags"]["action"], "detail": r["fields"]["detail"]}
+            for r in newest_first[:limit]
+        ]
 
 
 # Building Flux queries (plain text, no database needed, easy to test)
@@ -633,6 +723,74 @@ from(bucket: {flux_string(bucket)})
 """
 
 
+# Report (#44): four simple queries, the statistics are done in analytics.py.
+# All start at `start_utc` (local midnight of the report's first day, see
+# analytics.report_window). Windows of 1d start at local midnight thanks to
+# the Madrid location (like presses_per_day_query); 1h windows are the same
+# in UTC and local time (Madrid is a whole number of hours from UTC).
+# createEmpty: false: no row for an empty hour/day; analytics.py fills in
+# 0 for counts and leaves sensor averages empty (null).
+
+REPORT_QUERY_START = """import "timezone"
+
+option location = timezone.location(name: "Europe/Madrid")
+"""
+
+
+def report_presses_per_hour_query(bucket: str, station_id: str, start_utc: datetime) -> str:
+    """Query: accepted presses summed per hour since `start_utc`."""
+    return f"""
+{REPORT_QUERY_START}
+from(bucket: {flux_string(bucket)})
+  |> range(start: {flux_time(start_utc)}, stop: {flux_time(RANGE_STOP)})
+  |> filter(fn: (r) => {_presses_filter(station_id, "count", "accepted")})
+  |> aggregateWindow(every: 1h, fn: sum, createEmpty: false, timeSrc: "_start")
+  |> sort(columns: ["_time"])
+  {KEEP_USED_COLUMNS}
+"""
+
+
+def report_environment_per_day_query(bucket: str, station_id: str, start_utc: datetime) -> str:
+    """Query: average of each `environment` field per local day since `start_utc`."""
+    fields_expr = " or ".join(f"r._field == {flux_string(f)}" for f in ENVIRONMENT_FIELDS)
+    return f"""
+{REPORT_QUERY_START}
+from(bucket: {flux_string(bucket)})
+  |> range(start: {flux_time(start_utc)}, stop: {flux_time(RANGE_STOP)})
+  |> filter(fn: (r) => r._measurement == {flux_string("environment")} and r.station_id == {flux_string(station_id)} and ({fields_expr}))
+  |> aggregateWindow(every: 1d, fn: mean, createEmpty: false, timeSrc: "_start")
+  |> keep(columns: ["_time", "_field", "_value"])
+"""
+
+
+def report_footfall_per_day_query(bucket: str, station_id: str, start_utc: datetime) -> str:
+    """Query: passers-by (`footfall` motion_count) summed per local day since `start_utc`."""
+    return f"""
+{REPORT_QUERY_START}
+from(bucket: {flux_string(bucket)})
+  |> range(start: {flux_time(start_utc)}, stop: {flux_time(RANGE_STOP)})
+  |> filter(fn: (r) => r._measurement == {flux_string("footfall")} and r.station_id == {flux_string(station_id)} and r._field == {flux_string("motion_count")})
+  |> aggregateWindow(every: 1d, fn: sum, createEmpty: false, timeSrc: "_start")
+  {KEEP_USED_COLUMNS}
+"""
+
+
+def report_rewards_per_day_query(bucket: str, station_id: str, start_utc: datetime) -> str:
+    """Query: plants (`rewards` points) counted per local day and trigger since `start_utc`.
+
+    One series per trigger (target / manual), so count() runs per trigger.
+    `trigger` is kept: we need it, and it clashes with nothing.
+    """
+    return f"""
+{REPORT_QUERY_START}
+from(bucket: {flux_string(bucket)})
+  |> range(start: {flux_time(start_utc)}, stop: {flux_time(RANGE_STOP)})
+  |> filter(fn: (r) => r._measurement == {flux_string("rewards")} and r.station_id == {flux_string(station_id)} and r._field == {flux_string("presses_in_cycle")})
+  |> aggregateWindow(every: 1d, fn: count, createEmpty: false, timeSrc: "_start")
+  |> keep(columns: ["_time", "_value", "trigger"])
+"""
+
+
 
 def latest_pi_status_query(bucket: str, station_id: str) -> str:
     """Query: the newest value of each Pi health field of the station (#38).
@@ -651,6 +809,29 @@ from(bucket: {flux_string(bucket)})
   |> filter(fn: (r) => {condition})
   |> last()
   |> keep(columns: ["_time", "_field", "_value"])
+"""
+
+
+def operator_actions_query(bucket: str, station_id: str, limit: int) -> str:
+    """Query: the newest `limit` operator actions of the station, newest first (#60).
+
+    One series per action (tag), so group() first to sort all of them
+    together. `action` is kept: we need it, and it clashes with nothing.
+    `limit` goes into the text as a number: int() makes sure it is one.
+    """
+    condition = (
+        f"r._measurement == {flux_string('operator_actions')}"
+        f" and r.station_id == {flux_string(station_id)}"
+        f" and r._field == {flux_string('detail')}"
+    )
+    return f"""
+from(bucket: {flux_string(bucket)})
+  |> range(start: {flux_time(RANGE_START)}, stop: {flux_time(RANGE_STOP)})
+  |> filter(fn: (r) => {condition})
+  |> group()
+  |> sort(columns: ["_time"], desc: true)
+  |> limit(n: {int(limit)})
+  |> keep(columns: ["_time", "_value", "action"])
 """
 
 # Store 2: InfluxDB (main one)
@@ -786,6 +967,49 @@ class InfluxStore:
                 by_day[day_key] = by_day.get(day_key, 0) + int(val)
         return [{"date": d, "count": by_day[d]} for d in sorted(by_day.keys())]
 
+    # Report (#44). Times stay UTC here; analytics.py turns them into local days / hours.
+
+    def _time_value_rows(self, query: str) -> List[dict]:
+        """[{"time": UTC datetime, "value": number}] of a query that keeps _time and _value."""
+        return [
+            {"time": row.get_time().astimezone(timezone.utc), "value": row.get_value()}
+            for row in self.query(query)
+            if row.get_value() is not None
+        ]
+
+    def presses_per_hour(self, station_id: str, start_utc: datetime) -> List[dict]:
+        return self._time_value_rows(
+            report_presses_per_hour_query(self.bucket, station_id, start_utc)
+        )
+
+    def environment_per_day(self, station_id: str, start_utc: datetime) -> List[dict]:
+        rows = self.query(report_environment_per_day_query(self.bucket, station_id, start_utc))
+        return [
+            {
+                "time": row.get_time().astimezone(timezone.utc),
+                "field": row.get_field(),
+                "value": row.get_value(),
+            }
+            for row in rows
+            if row.get_value() is not None
+        ]
+
+    def footfall_per_day(self, station_id: str, start_utc: datetime) -> List[dict]:
+        return self._time_value_rows(
+            report_footfall_per_day_query(self.bucket, station_id, start_utc)
+        )
+
+    def rewards_per_day(self, station_id: str, start_utc: datetime) -> List[dict]:
+        rows = self.query(report_rewards_per_day_query(self.bucket, station_id, start_utc))
+        return [
+            {
+                "time": row.get_time().astimezone(timezone.utc),
+                "trigger": row.values["trigger"],
+                "value": row.get_value(),
+            }
+            for row in rows
+            if row.get_value() is not None
+        ]
 
     def latest_pi_status(self, station_id: str) -> Optional[dict]:
         rows = self.query(latest_pi_status_query(self.bucket, station_id))
@@ -795,6 +1019,19 @@ class InfluxStore:
         # All three fields come from the same message, so they share one time.
         latest["time"] = max(row.get_time() for row in rows).astimezone(timezone.utc)
         return latest
+
+    def operator_actions(self, station_id: str, limit: int) -> List[dict]:
+        rows = self.query(operator_actions_query(self.bucket, station_id, limit))
+        # The query already sorts newest first; sort again to be safe (cheap, max 100 rows).
+        rows = sorted(rows, key=lambda row: row.get_time(), reverse=True)
+        return [
+            {
+                "timestamp": row.get_time().astimezone(timezone.utc),
+                "action": row.values["action"],
+                "detail": str(row.get_value()),
+            }
+            for row in rows
+        ]
 
 
 # The functions main.py uses
@@ -927,6 +1164,11 @@ def change_settings(
     None = keep the current value (partial update). The values must already
     be checked (models.SettingsIn does that). Returns the new settings.
 
+    If no value actually changes, nothing is written (no settings point, no
+    operator action) and the current settings are returned unchanged: the
+    action log only shows real changes, and `source` / `changed_at` keep
+    pointing at the last real change.
+
     FIRST write, THEN update memory: if InfluxDB is down this raises
     (-> 503) and the old settings stay in use.
     """
@@ -941,6 +1183,9 @@ def change_settings(
                 old.presses_per_plant if presses_per_plant is None else presses_per_plant
             ),
         }
+        if all(new_values[name] == getattr(old, name) for name in SETTINGS_FIELDS):
+            log.info("Settings sent from the web page are the same as the current ones: nothing stored")
+            return old
         # At least 1 s after the previous point. Why: the env point and a web
         # point are in different series (tag source). If both had the same
         # second (e.g. the very first request is a PUT), "newest" would be a
@@ -958,14 +1203,37 @@ def change_settings(
     return new
 
 
+def save_operator_action(station_id: str, action: str, detail: str) -> None:
+    """Log one web page action in `operator_actions` (e.g. "locker_unlock"), time = now.
+
+    Whole seconds, like every point. Two actions with the SAME action tag in
+    the same second would become one point in InfluxDB (same series and
+    time); for a double click on "unlock" that loses nothing.
+    """
+    time = now_utc().replace(microsecond=0)
+    _store().write([operator_action_record(station_id, action, detail, time)])
+    log.info("Operator action logged: %s (%s)", action, detail)
+
+
+def get_operator_actions(station_id: str, limit: int) -> List[dict]:
+    """The newest `limit` operator actions, newest first.
+
+    [{"timestamp": datetime (UTC), "action": "locker_unlock", "detail": "manual unlock"}, ...]
+    """
+    return _store().operator_actions(station_id, limit)
+
+
 def _change_detail(old: CurrentSettings, new_values: Dict[str, int]) -> str:
-    """Text for operator_actions, e.g. "cooldown_s=60 (was 300), daily_cap=40 (was 50)"."""
+    """Text for operator_actions, e.g. "cooldown_s=60 (was 300), daily_cap=40 (was 50)".
+
+    Only called when at least one value changed (see change_settings).
+    """
     changes = [
         f"{name}={new_values[name]} (was {getattr(old, name)})"
         for name in SETTINGS_FIELDS
         if new_values[name] != getattr(old, name)
     ]
-    return ", ".join(changes) if changes else "no change"
+    return ", ".join(changes)
 
 
 def get_progress(station_id: str) -> Tuple[int, int]:
@@ -1038,6 +1306,24 @@ def save_press(press: PressIn, result: str, progress_count: int, presses_per_pla
     _store().write([press_record(press, result, progress_count, presses_per_plant)])
 
 
+def save_reward(
+    station_id: str, trigger: str, presses_in_cycle: int, presses_per_plant: int
+) -> None:
+    """Write one `rewards` point: the back end has just sent an unlock command.
+
+    trigger: "target" (POST /presses) or "manual" (POST /locker/unlock, #60).
+    presses_in_cycle = accepted presses in the round that ended (e.g. 10),
+    presses_per_plant = that round's target. For "manual": the count at the
+    moment of the unlock (can be 0 or less than the target; the round goes
+    on) and the current round's target. Time = now, whole seconds
+    (InfluxDB keeps seconds, WritePrecision.S).
+    """
+    time = now_utc().replace(microsecond=0)
+    _store().write(
+        [reward_record(station_id, trigger, presses_in_cycle, presses_per_plant, time)]
+    )
+
+
 def save_reading(reading: ReadingIn) -> None:
     """Write one timed reading to `environment` and/or `footfall`."""
     _store().write(reading_records(reading))
@@ -1061,6 +1347,25 @@ def get_environment_series(station_id: str, range_str: str = "24h") -> Dict[str,
 def get_presses_per_day(station_id: str, range_str: str = "24h") -> List[dict]:
     """Daily press counts for `range_str` ('24h', '7d', '30d')."""
     return _store().presses_per_day(station_id, range_str)
+
+
+def get_report_rows(station_id: str, start_utc: datetime) -> Dict[str, List[dict]]:
+    """The rows the analytics report (#44) needs, since `start_utc`. Times in UTC.
+
+    {"presses_hourly":    [{"time", "value"}],           accepted presses per hour
+     "environment_daily": [{"time", "field", "value"}],  average per local day and field
+     "footfall_daily":    [{"time", "value"}],           passers-by per local day
+     "rewards_daily":     [{"time", "trigger", "value"}]} plants per local day and trigger
+
+    No row for an hour / day without data. analytics.build_report does the rest.
+    """
+    store = _store()
+    return {
+        "presses_hourly": store.presses_per_hour(station_id, start_utc),
+        "environment_daily": store.environment_per_day(station_id, start_utc),
+        "footfall_daily": store.footfall_per_day(station_id, start_utc),
+        "rewards_daily": store.rewards_per_day(station_id, start_utc),
+    }
 
 
 def get_latest_pi_status(station_id: str) -> Optional[dict]:
