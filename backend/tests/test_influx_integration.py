@@ -129,7 +129,7 @@ def test_resend_by_press_id_with_real_influxdb(client, influx_store):
     assert sorted(row.get_value() for row in rows) == sorted([id_a, id_b])
 
 
-def test_settings_with_real_influxdb(client, influx_store):
+def test_settings_with_real_influxdb(logged_in, client, influx_store):
     # First use: the start values (conftest: 10 s, cap 5, 3 per plant) are stored, source=env.
     assert client.get("/settings").json()["source"] == "env"
     # 3 per plant, at count 0 -> 5 applies at once. Then 2 presses: count 2 of 5.
@@ -155,6 +155,14 @@ def test_settings_with_real_influxdb(client, influx_store):
         ' |> filter(fn: (r) => r._measurement == "operator_actions")'
     )
     assert [row.values["action"] for row in rows] == ["settings_change", "settings_change"]
+
+    # GET /operator-actions (#60): the same two, newest first, and the limit works.
+    actions = client.get("/operator-actions").json()
+    assert [a["detail"] for a in actions] == [
+        "presses_per_plant=8 (was 5)",
+        "daily_cap=40 (was 5), presses_per_plant=5 (was 3)",
+    ]
+    assert len(client.get("/operator-actions", params={"limit": 1}).json()) == 1
 
 
 def test_reading_with_real_influxdb(client, influx_store):

@@ -147,7 +147,7 @@ Unlock command:
 { "command_id": "c-8a7b6c5d4e3f42a1b0c9d8e7f6a5b4c3", "timestamp": "2026-11-20T11:58:12Z", "trigger": "target" }
 ```
 
-- `trigger` is `target` or `manual`.
+- `trigger` is `target` (count reached) or `manual` (`POST /locker/unlock` on the web page, #60).
 - `command_id` is `"c-"` + a random UUID4 in hex (32 characters). The device ignores a `command_id` it has already handled, because QoS 1 can deliver a command twice. A random ID instead of a counter, so the IDs stay unique after a back end restart.
 - The back end sends `cmd/led` with the current level again when it receives status `"online": true` (device script started or reconnected), because commands are not retained.
 - While the broker is down, commands are skipped (not queued): the back end logs it and the press is still stored and answered normally. A late unlock could open the cupboard when nobody is there.
@@ -202,22 +202,30 @@ InfluxDB 2, in Docker on the Pi. It is the only database.
 
 | Measurement | Tags | Fields (type, unit) | Written when |
 |---|---|---|---|
-| `settings` | `station_id`, `source` (`env` / `web`) | `cooldown_s` (int, seconds)<br/>`daily_cap` (int, presses per day)<br/>`presses_per_plant` (int, count) | On first start (start values from `.env`, `source=env`) and on every change on the web page (`source=web`) |
+| `settings` | `station_id`, `source` (`env` / `web`) | `cooldown_s` (int, seconds)<br/>`daily_cap` (int, presses per day)<br/>`presses_per_plant` (int, count) | On first start (start values from `.env`, `source=env`) and on every real change on the web page (`source=web`; a `PUT` with the same values as now writes nothing) |
 
 - Each point holds all three values. The newest point is the current setting.
 - InfluxDB wins over `.env`: the `.env` start values are written only when the station has no `settings` point yet (first use after the very first start, or an emptied bucket). Changing them in `.env` later has no effect.
 - The back end keeps the current settings in memory and reads them once, on the first request (not at start-up, so it also starts while InfluxDB is down).
 - A new point is always at least 1 s after the previous one, so the newest point is never a tie between the `env` and `web` series.
 - `cooldown_s` and `daily_cap` apply to the next press. `presses_per_plant` applies from the next round: right away when the count is 0, otherwise after the next plant. `GET /settings` shows both the setting (`presses_per_plant`) and the target of the current round (`presses_per_plant_active`).
-- Each change is also logged in `operator_actions` (same time as the `settings` point).
+- Each change is also logged in `operator_actions` (same time as the `settings` point). A `PUT /settings` that changes nothing writes no point at all.
 
 ### `operator_actions`
 
 | Measurement | Tags | Fields (type, unit) | Written when |
 |---|---|---|---|
-| `operator_actions` | `station_id`, `action` (`login` / `login_failed` / `settings_change` / `manual_unlock`) | `detail` (string, e.g. the changed values: `cooldown_s=60 (was 300), presses_per_plant=5 (was 10)`) | Every action on the web page |
+| `operator_actions` | `station_id`, `action` (see below) | `detail` (string, see below) | Every real settings change and every manual unlock on the web page |
+
+| `action` | Written by | `detail` |
+|---|---|---|
+| `settings_change` | `PUT /settings`, only when at least one value changed (same time as its `settings` point) | The changed values, e.g. `cooldown_s=60 (was 300), presses_per_plant=5 (was 10)` |
+| `locker_unlock` | `POST /locker/unlock`, after the unlock command was sent | `manual unlock` |
 
 - Records what and when only. There is one shared login, so there is no "who".
+- Logins and failed logins are NOT written here (only to `backend.log`, without username or password): a stream of wrong passwords would otherwise fill the database.
+- `GET /operator-actions?limit=20` (login required) returns the newest ones first.
+- Time in whole seconds: two `locker_unlock` in the same second become one point (same series and time). Nothing is lost by that.
 - Possible next step: separate accounts per person, then a `user` tag could be added.
 
 Station status (online, locker state) is not stored in InfluxDB. The broker keeps the latest status (retained) and the back end keeps it in memory for `GET /status`.

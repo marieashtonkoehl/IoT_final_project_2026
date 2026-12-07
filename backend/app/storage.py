@@ -417,6 +417,19 @@ class MemoryStore:
         newest = max(points, key=lambda r: r["time"])
         return {"time": newest["time"], **newest["fields"]}
 
+    def operator_actions(self, station_id: str, limit: int) -> List[dict]:
+        points = [
+            r
+            for r in self.records
+            if r["measurement"] == "operator_actions" and r["tags"]["station_id"] == station_id
+        ]
+        # Oldest first (equal times keep the write order), then reversed: newest first.
+        newest_first = list(reversed(sorted(points, key=lambda r: r["time"])))
+        return [
+            {"timestamp": r["time"], "action": r["tags"]["action"], "detail": r["fields"]["detail"]}
+            for r in newest_first[:limit]
+        ]
+
 
 # Building Flux queries (plain text, no database needed, easy to test)
 
@@ -679,6 +692,29 @@ from(bucket: {flux_string(bucket)})
   |> keep(columns: ["_time", "_field", "_value"])
 """
 
+
+def operator_actions_query(bucket: str, station_id: str, limit: int) -> str:
+    """Query: the newest `limit` operator actions of the station, newest first (#60).
+
+    One series per action (tag), so group() first to sort all of them
+    together. `action` is kept: we need it, and it clashes with nothing.
+    `limit` goes into the text as a number: int() makes sure it is one.
+    """
+    condition = (
+        f"r._measurement == {flux_string('operator_actions')}"
+        f" and r.station_id == {flux_string(station_id)}"
+        f" and r._field == {flux_string('detail')}"
+    )
+    return f"""
+from(bucket: {flux_string(bucket)})
+  |> range(start: {flux_time(RANGE_START)}, stop: {flux_time(RANGE_STOP)})
+  |> filter(fn: (r) => {condition})
+  |> group()
+  |> sort(columns: ["_time"], desc: true)
+  |> limit(n: {int(limit)})
+  |> keep(columns: ["_time", "_value", "action"])
+"""
+
 # Store 2: InfluxDB (main one)
 
 
@@ -822,6 +858,19 @@ class InfluxStore:
         latest["time"] = max(row.get_time() for row in rows).astimezone(timezone.utc)
         return latest
 
+    def operator_actions(self, station_id: str, limit: int) -> List[dict]:
+        rows = self.query(operator_actions_query(self.bucket, station_id, limit))
+        # The query already sorts newest first; sort again to be safe (cheap, max 100 rows).
+        rows = sorted(rows, key=lambda row: row.get_time(), reverse=True)
+        return [
+            {
+                "timestamp": row.get_time().astimezone(timezone.utc),
+                "action": row.values["action"],
+                "detail": str(row.get_value()),
+            }
+            for row in rows
+        ]
+
 
 # The functions main.py uses
 
@@ -953,6 +1002,11 @@ def change_settings(
     None = keep the current value (partial update). The values must already
     be checked (models.SettingsIn does that). Returns the new settings.
 
+    If no value actually changes, nothing is written (no settings point, no
+    operator action) and the current settings are returned unchanged: the
+    action log only shows real changes, and `source` / `changed_at` keep
+    pointing at the last real change.
+
     FIRST write, THEN update memory: if InfluxDB is down this raises
     (-> 503) and the old settings stay in use.
     """
@@ -967,6 +1021,9 @@ def change_settings(
                 old.presses_per_plant if presses_per_plant is None else presses_per_plant
             ),
         }
+        if all(new_values[name] == getattr(old, name) for name in SETTINGS_FIELDS):
+            log.info("Settings sent from the web page are the same as the current ones: nothing stored")
+            return old
         # At least 1 s after the previous point. Why: the env point and a web
         # point are in different series (tag source). If both had the same
         # second (e.g. the very first request is a PUT), "newest" would be a
@@ -984,14 +1041,37 @@ def change_settings(
     return new
 
 
+def save_operator_action(station_id: str, action: str, detail: str) -> None:
+    """Log one web page action in `operator_actions` (e.g. "locker_unlock"), time = now.
+
+    Whole seconds, like every point. Two actions with the SAME action tag in
+    the same second would become one point in InfluxDB (same series and
+    time); for a double click on "unlock" that loses nothing.
+    """
+    time = now_utc().replace(microsecond=0)
+    _store().write([operator_action_record(station_id, action, detail, time)])
+    log.info("Operator action logged: %s (%s)", action, detail)
+
+
+def get_operator_actions(station_id: str, limit: int) -> List[dict]:
+    """The newest `limit` operator actions, newest first.
+
+    [{"timestamp": datetime (UTC), "action": "locker_unlock", "detail": "manual unlock"}, ...]
+    """
+    return _store().operator_actions(station_id, limit)
+
+
 def _change_detail(old: CurrentSettings, new_values: Dict[str, int]) -> str:
-    """Text for operator_actions, e.g. "cooldown_s=60 (was 300), daily_cap=40 (was 50)"."""
+    """Text for operator_actions, e.g. "cooldown_s=60 (was 300), daily_cap=40 (was 50)".
+
+    Only called when at least one value changed (see change_settings).
+    """
     changes = [
         f"{name}={new_values[name]} (was {getattr(old, name)})"
         for name in SETTINGS_FIELDS
         if new_values[name] != getattr(old, name)
     ]
-    return ", ".join(changes) if changes else "no change"
+    return ", ".join(changes)
 
 
 def get_progress(station_id: str) -> Tuple[int, int]:

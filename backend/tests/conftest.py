@@ -11,6 +11,10 @@ and it skips itself when none is reachable.
 The tests do NOT need an MQTT broker either: every test gets a FakeBroker
 that records the commands the back end sends (see `broker` below). Only
 test_mqtt_integration.py uses a real Mosquitto, and it skips itself too.
+
+Login (#60): every test has the test login below (TEST_USERNAME /
+TEST_PASSWORD) and no sessions. Use the `logged_in` fixture for endpoints
+that need the login.
 """
 
 import os
@@ -25,6 +29,7 @@ os.environ["MAX_FUTURE_SKEW_SECONDS"] = "300"
 os.environ["MAX_UNLOCK_DELAY_SECONDS"] = "10000000"
 
 import json  # noqa: E402  (imports after the settings on purpose)
+from dataclasses import replace  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 from typing import Optional  # noqa: E402
 
@@ -32,13 +37,22 @@ import paho.mqtt.client as paho  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import logging_setup, main, mqtt, storage  # noqa: E402
+from app import auth, logging_setup, main, mqtt, storage  # noqa: E402
 from app.main import app  # noqa: E402
 
 # The "server time" in the tests. Later than every timestamp the tests use
 # (2026-11-20 ...), so the future-timestamp check never gets in the way,
 # however late you run the tests. Tests that need another time change it.
 TEST_NOW = "2026-12-01T12:00:00Z"
+
+# The shared login in the tests. Hashed with few iterations: the real 600000
+# would make every login in the tests take a noticeable time.
+TEST_USERNAME = "operator"
+TEST_PASSWORD = "test-password"
+TEST_PASSWORD_HASH = auth.hash_password(TEST_PASSWORD, iterations=1000)
+
+# (address, port) the test client seems to come from: the Pi itself.
+LOCAL_CLIENT = ("127.0.0.1", 50000)
 
 
 def utc(text: str) -> datetime:
@@ -68,6 +82,7 @@ def clock(monkeypatch):
     monkeypatch.setattr(main, "now_utc", lambda: fake["now"])
     monkeypatch.setattr(mqtt, "now_utc", lambda: fake["now"])  # MQTT checks the same clock
     monkeypatch.setattr(storage, "now_utc", lambda: fake["now"])  # dashboard range cutoffs
+    monkeypatch.setattr(auth, "now_utc", lambda: fake["now"])  # session expiry
     return fake
 
 
@@ -76,6 +91,19 @@ def no_log_files(monkeypatch):
     """Tests never write logs/backend.log (a test using `with TestClient(app)`
     would run the lifespan, and with it setup_logging)."""
     monkeypatch.setattr(logging_setup, "setup_logging", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def operator_login(monkeypatch):
+    """Every test has the test login (not the one in your .env) and no sessions."""
+    monkeypatch.setattr(
+        auth,
+        "settings",
+        replace(auth.settings, operator_username=TEST_USERNAME, operator_password_hash=TEST_PASSWORD_HASH),
+    )
+    auth.forget_sessions()
+    yield
+    auth.forget_sessions()
 
 
 class FakeBroker:
@@ -119,8 +147,20 @@ def client():
 
     Not used as `with TestClient(app)`, so the lifespan (mqtt.start) does
     not run: the tests never connect to a real broker.
+
+    It looks like a program on the Pi itself (127.0.0.1), like the device
+    script: POST /presses and /readings refuse other addresses (403).
+    Without `client=`, TestClient's address would be "testclient".
     """
-    return TestClient(app)
+    return TestClient(app, client=LOCAL_CLIENT)
+
+
+@pytest.fixture
+def logged_in(client):
+    """The same `client`, logged in (it keeps the session cookie)."""
+    response = client.post("/login", json={"username": TEST_USERNAME, "password": TEST_PASSWORD})
+    assert response.status_code == 200
+    return client
 
 
 def make_press(timestamp: str, press_id: Optional[str] = None) -> dict:

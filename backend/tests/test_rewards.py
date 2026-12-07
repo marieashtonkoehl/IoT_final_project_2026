@@ -112,9 +112,10 @@ def test_press_still_answers_200_when_reward_write_fails(client, store, broker, 
     assert client.get("/status").json()["count"] == 0
 
 
-def test_three_plants_in_a_row(client, store, broker):
-    # Daily cap is 5 in the tests: raise it so 9 presses in one day count.
-    assert client.put("/settings", json={"daily_cap": 20}).status_code == 200
+def test_three_plants_in_a_row(client, logged_in, store, broker):
+    # Daily cap is 5 in the tests: raise it so 9 presses in one day count
+    # (PUT /settings needs the login, #60; `logged_in` is the same client).
+    assert logged_in.put("/settings", json={"daily_cap": 20}).status_code == 200
     timestamps = [f"2026-11-20T11:{minute:02d}:00Z" for minute in range(9)]
 
     earn_one_plant(client, timestamps)
