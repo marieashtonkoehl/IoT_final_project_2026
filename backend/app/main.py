@@ -18,13 +18,13 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import auth, logging_setup, mqtt, rules, storage
+from app import analytics, auth, logging_setup, mqtt, rules, storage
 from app.config import REPO_ROOT, settings
 from app.models import (
     HealthOut,
@@ -35,6 +35,7 @@ from app.models import (
     PressOut,
     ReadingIn,
     ReadingOut,
+    ReportOut,
     SettingsIn,
     SessionOut,
     SettingsOut,
@@ -532,6 +533,43 @@ def get_dashboard(range: str = "24h") -> dict:
         "presses_per_day": presses_per_day,
         "conditions": conditions,
     }
+
+
+@app.get(
+    "/report",
+    response_model=ReportOut,
+    tags=["web page"],
+    summary="Analytics report: averages, medians and weekly trend",
+    description=(
+        "Report over the last `range` local days (Europe/Madrid), today included "
+        "so far: `7d` or `30d` (default), anything else → 422.\n\n"
+        "Days are counted from `first_day`, the first day with any data in the "
+        "range, so days before the station started don't pull the averages down.\n\n"
+        "- `presses`: accepted presses: total, average and median per day, best day\n"
+        "- `by_hour`: per local clock hour 0–23, median and average presses in that "
+        "hour over the counted days (0 for a day without presses then)\n"
+        "- `daily`: per day presses, passers-by, plants (target / manual), presses "
+        "per 100 passers-by and the daily average of every sensor\n"
+        "- `environment_averages`: average of the daily sensor averages\n"
+        "- `weekly`: Monday-start weeks with presses, passers-by, plants and "
+        "`change_pct` (presses vs the week before)\n"
+        "- `plants`: totals by trigger\n\n"
+        "Counts are 0 when nothing was counted; averages are `null` when there "
+        "is no data. No uptime numbers: station status has no history.\n\n"
+        "No login needed (read-only)."
+    ),
+    responses=DATABASE_DOWN_RESPONSE,
+)
+def get_report(
+    report_range: Literal["7d", "30d"] = Query(
+        analytics.DEFAULT_REPORT_RANGE, alias="range", description="7d or 30d."
+    ),
+) -> ReportOut:
+    now = now_utc()
+    _, _, start_utc = analytics.report_window(now, analytics.REPORT_RANGES[report_range])
+    # Database down: StorageUnavailable -> 503 (see the handler above).
+    rows = storage.get_report_rows(settings.station_id, start_utc)
+    return ReportOut(**analytics.build_report(report_range, now, **rows))
 
 
 @app.get(

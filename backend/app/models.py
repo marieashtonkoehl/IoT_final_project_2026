@@ -11,8 +11,8 @@ Sensor fields are all optional and may be `null`: a sensor that fails sends
 `null` (not 0), and a timed reading only contains the sensors read at that moment.
 """
 
-from datetime import datetime, timezone
-from typing import Literal, Optional
+from datetime import date, datetime, timezone
+from typing import List, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -419,3 +419,122 @@ class OperatorActionOut(BaseModel):
     detail: str = Field(
         description="What exactly, e.g. `cooldown_s=60 (was 300)` or `manual unlock`."
     )
+
+
+# Analytics report (#44): GET /report. Built by analytics.build_report.
+# Dates are local days (Europe/Madrid), "YYYY-MM-DD". Floats have 1 decimal.
+# Counts are 0 when nothing was counted; averages are null when there is no data.
+
+
+class DayCountOut(BaseModel):
+    """A day and its accepted presses (same names as presses_per_day in /api/dashboard)."""
+
+    date: date
+    count: int
+
+
+class ReportPressesOut(BaseModel):
+    """Accepted presses per day over the days counted."""
+
+    total: int = Field(description="Accepted presses in the days counted.")
+    average_per_day: Optional[float] = Field(
+        description="total / days_counted. null if no day is counted."
+    )
+    median_per_day: Optional[float] = Field(
+        description="Middle value of the daily presses (half the days had fewer, half more). "
+        "null if no day is counted."
+    )
+    best_day: Optional[DayCountOut] = Field(
+        description="Day with the most accepted presses (the earliest on a tie). null if total is 0."
+    )
+
+
+class ReportHourOut(BaseModel):
+    """Accepted presses in one clock hour (e.g. 17 = 17:00-17:59 local), per counted day."""
+
+    hour: int = Field(ge=0, le=23, description="Local clock hour, 0 to 23.")
+    median: Optional[float] = Field(
+        description="Median presses in this hour over the days counted (0 for a day without "
+        "presses in it). null if no day is counted."
+    )
+    average: Optional[float] = Field(description="Average, same days as `median`.")
+
+
+class ReportEnvironmentOut(BaseModel):
+    """Average of each `environment` field. null = no reading."""
+
+    temperature_c: Optional[float] = None
+    humidity_pct: Optional[float] = None
+    light_pct: Optional[float] = None
+    pressure_hpa: Optional[float] = None
+    soil_moisture_pct: Optional[float] = None
+    tvoc_ppb: Optional[float] = None
+    eco2_ppm: Optional[float] = None
+
+
+class ReportDayOut(BaseModel):
+    """One counted day: counts (0 if none) and the daily sensor averages (null if none)."""
+
+    date: date
+    presses: int = Field(description="Accepted presses.")
+    passersby: int = Field(description="Passers-by counted (sum of footfall motion_count).")
+    plants_target: int = Field(description="Plants earned by presses (rewards, trigger target).")
+    plants_manual: int = Field(description="Manual unlocks (rewards, trigger manual).")
+    presses_per_100_passersby: Optional[float] = Field(
+        description="presses / passersby * 100. null if no passers-by were counted."
+    )
+    # Daily average of each sensor (same fields as ReportEnvironmentOut).
+    temperature_c: Optional[float] = None
+    humidity_pct: Optional[float] = None
+    light_pct: Optional[float] = None
+    pressure_hpa: Optional[float] = None
+    soil_moisture_pct: Optional[float] = None
+    tvoc_ppb: Optional[float] = None
+    eco2_ppm: Optional[float] = None
+
+
+class ReportWeekOut(BaseModel):
+    """One Monday-to-Sunday local week (only the counted days in it)."""
+
+    week_start: date = Field(description="The Monday.")
+    days: int = Field(description="Counted days in this week, 1 to 7.")
+    partial: bool = Field(
+        description="True if fewer than 7 days are counted: the current week, or the first "
+        "week of the range / of the data."
+    )
+    presses: int
+    passersby: int
+    plants: int = Field(description="plants_target + plants_manual.")
+    change_pct: Optional[float] = Field(
+        description="Change in presses vs the week before, in %. null for the first week "
+        "or when the week before had 0 presses."
+    )
+
+
+class ReportPlantsOut(BaseModel):
+    """Plants given out in the days counted."""
+
+    total_target: int = Field(description="Earned by presses.")
+    total_manual: int = Field(description="Manual unlocks on the web page.")
+
+
+class ReportOut(BaseModel):
+    """Answer to `GET /report`: averages, medians and trends (#44)."""
+
+    range: Literal["7d", "30d"]
+    # `from` is a Python keyword, so the field is from_ with the JSON name "from".
+    from_: date = Field(alias="from", description="First day of the range (local).")
+    to: date = Field(description="Last day of the range: today (local), so far.")
+    first_day: Optional[date] = Field(
+        description="First day with any data in the range; days are counted from here. "
+        "null if there is no data."
+    )
+    days_counted: int = Field(description="Days from first_day to today, both included.")
+    presses: ReportPressesOut
+    by_hour: List[ReportHourOut] = Field(description="24 entries, hour 0 to 23.")
+    daily: List[ReportDayOut] = Field(description="One entry per counted day, oldest first.")
+    environment_averages: ReportEnvironmentOut = Field(
+        description="Average of the daily averages (every day weighs the same)."
+    )
+    weekly: List[ReportWeekOut] = Field(description="Oldest first.")
+    plants: ReportPlantsOut
