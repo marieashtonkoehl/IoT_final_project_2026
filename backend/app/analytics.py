@@ -81,7 +81,10 @@ def _median(values: List[float]) -> Optional[float]:
 
 
 def _change_pct(current: int, previous: Optional[int]) -> Optional[float]:
-    """Change in % from `previous` to `current`; None if there is no previous or it is 0."""
+    """Change in % from `previous` to `current`; None if there is no previous or it is 0.
+
+    build_report only calls it for two full weeks (a partial week gives None).
+    """
     if not previous:  # None (no previous week) or 0 (would divide by 0)
         return None
     return round1((current - previous) / previous * 100)
@@ -197,27 +200,36 @@ def build_report(
 
     # 6. Monday-start local weeks. A week with fewer than 7 counted days
     #    (this week, or the first week of the range / of the data) is partial.
+    #    change_pct only compares two full weeks: None if this week or the
+    #    week before is partial (the first week has no week before: None too).
     weeks: Dict[date, List[dict]] = {}
     for entry in daily:
         monday = entry["date"] - timedelta(days=entry["date"].weekday())
         weeks.setdefault(monday, []).append(entry)
     weekly = []
     previous_presses: Optional[int] = None
+    previous_partial = True  # no week before the first one
     for monday in sorted(weeks):
         entries = weeks[monday]
         presses = sum(entry["presses"] for entry in entries)
+        partial = len(entries) < 7
         weekly.append(
             {
                 "week_start": monday,
                 "days": len(entries),
-                "partial": len(entries) < 7,
+                "partial": partial,
                 "presses": presses,
                 "passersby": sum(entry["passersby"] for entry in entries),
-                "plants": sum(entry["plants_target"] + entry["plants_manual"] for entry in entries),
-                "change_pct": _change_pct(presses, previous_presses),
+                "plants_target": sum(entry["plants_target"] for entry in entries),
+                "plants_manual": sum(entry["plants_manual"] for entry in entries),
+                "change_pct": (
+                    None if partial or previous_partial
+                    else _change_pct(presses, previous_presses)
+                ),
             }
         )
         previous_presses = presses
+        previous_partial = partial
 
     # 7. Sensor averages over the range: the average of the daily averages,
     #    so every day weighs the same (a day with many readings does not count more).

@@ -504,9 +504,11 @@ class ReportWeekOut(BaseModel):
     )
     presses: int
     passersby: int
-    plants: int = Field(description="plants_target + plants_manual.")
+    plants_target: int = Field(description="Plants earned by presses (rewards, trigger target).")
+    plants_manual: int = Field(description="Manual unlocks (rewards, trigger manual).")
     change_pct: Optional[float] = Field(
-        description="Change in presses vs the week before, in %. null for the first week "
+        description="Change in presses vs the week before, in %. Only for two full weeks: "
+        "null if this week or the week before is partial (so also for the first week), "
         "or when the week before had 0 presses."
     )
 

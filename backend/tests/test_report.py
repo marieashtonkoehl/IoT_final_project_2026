@@ -69,7 +69,7 @@ def test_report_shape(client, some_data):
     assert body["environment_averages"]["temperature_c"] == 15.0
     assert body["weekly"] == [
         {"week_start": "2026-11-30", "days": 2, "partial": True, "presses": 2,
-         "passersby": 10, "plants": 1, "change_pct": None},
+         "passersby": 10, "plants_target": 0, "plants_manual": 1, "change_pct": None},
     ]
     assert body["plants"] == {"total_target": 0, "total_manual": 1}
 

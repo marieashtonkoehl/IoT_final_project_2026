@@ -245,8 +245,8 @@ def test_day_at_the_summer_time_change_gets_the_right_local_date():
 def test_weeks_partial_weeks_and_change():
     # Now: Wed 9 Dec. Data from Sat 28 Nov (passers-by only, 0 presses).
     # Week of 23 Nov: 28-29 Nov (partial), 0 presses.
-    # Week of 30 Nov: full, 10 presses -> change null (the week before had 0).
-    # Week of 7 Dec:  7-9 Dec (partial, this week), 5 presses -> -50 %.
+    # Week of 30 Nov: full, 10 presses -> change null (the week before is partial).
+    # Week of 7 Dec:  7-9 Dec (partial, this week), 5 presses -> change null.
     body = report(
         "2026-12-09T12:00:00Z",
         presses_hourly=presses(("2026-12-01T10:00:00Z", 10), ("2026-12-08T10:00:00Z", 5)),
@@ -258,17 +258,61 @@ def test_weeks_partial_weeks_and_change():
     )
     assert body["weekly"] == [
         {"week_start": date(2026, 11, 23), "days": 2, "partial": True,
-         "presses": 0, "passersby": 5, "plants": 0, "change_pct": None},
+         "presses": 0, "passersby": 5, "plants_target": 0, "plants_manual": 0,
+         "change_pct": None},
         {"week_start": date(2026, 11, 30), "days": 7, "partial": False,
-         "presses": 10, "passersby": 0, "plants": 0, "change_pct": None},
+         "presses": 10, "passersby": 0, "plants_target": 0, "plants_manual": 0,
+         "change_pct": None},
         {"week_start": date(2026, 12, 7), "days": 3, "partial": True,
-         "presses": 5, "passersby": 0, "plants": 2, "change_pct": -50.0},
+         "presses": 5, "passersby": 0, "plants_target": 1, "plants_manual": 1,
+         "change_pct": None},
     ]
 
 
-def test_week_change_going_up():
+def test_week_change_between_two_full_weeks():
+    # Now: Sun 13 Dec. Weeks of 30 Nov and 7 Dec are both full: 10 -> 15 = +50 %.
+    body = report(
+        "2026-12-13T12:00:00Z",
+        presses_hourly=presses(("2026-11-30T10:00:00Z", 10), ("2026-12-07T10:00:00Z", 15)),
+    )
+    assert [w["partial"] for w in body["weekly"]] == [False, False]
+    assert [w["change_pct"] for w in body["weekly"]] == [None, 50.0]
+
+
+def test_week_change_is_null_when_this_week_is_partial():
+    # Now: Wed 9 Dec. Weeks of 23 Nov and 30 Nov are full (4 -> 6 = +50 %),
+    # the week of 7 Dec is partial (this week): no change, even with more presses.
     body = report(
         "2026-12-09T12:00:00Z",
-        presses_hourly=presses(("2026-11-30T10:00:00Z", 4), ("2026-12-07T10:00:00Z", 6)),
+        presses_hourly=presses(
+            ("2026-11-23T10:00:00Z", 4),
+            ("2026-11-30T10:00:00Z", 6),
+            ("2026-12-08T10:00:00Z", 9),
+        ),
     )
-    assert [w["change_pct"] for w in body["weekly"]] == [None, 50.0]
+    assert [w["partial"] for w in body["weekly"]] == [False, False, True]
+    assert [w["change_pct"] for w in body["weekly"]] == [None, 50.0, None]
+
+
+def test_week_change_is_null_when_the_week_before_is_partial():
+    # Now: Sun 6 Dec. Data from Wed 25 Nov: the week of 23 Nov is partial,
+    # the week of 30 Nov is full. 4 -> 6 is not compared.
+    body = report(
+        "2026-12-06T12:00:00Z",
+        presses_hourly=presses(("2026-11-25T10:00:00Z", 4), ("2026-12-01T10:00:00Z", 6)),
+    )
+    assert [w["partial"] for w in body["weekly"]] == [True, False]
+    assert [w["change_pct"] for w in body["weekly"]] == [None, None]
+
+
+def test_weekly_plants_target_and_manual_are_counted_separately():
+    # A manual unlock is not a plant earned by presses (#113): two fields, not one sum.
+    rewards = [
+        {"time": utc("2026-11-30T23:00:00Z"), "trigger": "target", "value": 2},  # 1 Dec
+        {"time": utc("2026-12-01T23:00:00Z"), "trigger": "target", "value": 1},  # 2 Dec
+        {"time": utc("2026-12-01T23:00:00Z"), "trigger": "manual", "value": 3},  # 2 Dec
+    ]
+    body = report("2026-12-03T20:00:00Z", rewards=rewards)
+    week = body["weekly"][0]
+    assert (week["plants_target"], week["plants_manual"]) == (3, 3)
+    assert "plants" not in week
