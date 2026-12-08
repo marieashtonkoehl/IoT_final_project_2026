@@ -153,6 +153,7 @@
       <div class="levels">
         <div class="level" id="lvl-pollinators"><span class="icon" aria-hidden="true"></span><div><div class="name">Good for pollinators?</div><div class="value">–</div><div class="why"></div></div></div>
         <div class="level" id="lvl-air"><span class="icon" aria-hidden="true"></span><div><div class="name">Air quality</div><div class="value">–</div><div class="why"></div></div></div>
+        <div class="level" id="lvl-outdoor"><span class="icon" aria-hidden="true"></span><div><div class="name">Outdoor air quality</div><div class="value">–</div><div class="why" id="aq-info"></div><div class="why" id="aq-disclaimer"></div></div></div>
         <div class="level fair water" id="lvl-water" role="status" hidden><span class="icon" aria-hidden="true">💧</span><div><div class="name">Soil moisture</div><div class="value">Please water the plants</div><div class="why">The soil at the station is dry.</div></div></div>
       </div>
     </div>
@@ -215,6 +216,54 @@
     <div class="map-card">
       <div id="station-map"></div>
       <p class="note">Active pilot station at Deusto campus and proposed riverside park sites in Bilbao (subject to Ayuntamiento approval).</p>
+    </div>
+  </div>
+
+    <!-- SCREEN 3: OPERATIONS (login required) -->
+  <div id="view-ops" hidden>
+    <div class="map-header"><h1>Operations</h1><span id="ops-hint" role="status"></span></div>
+
+    <section id="ops-login" class="card wide" style="max-width:420px">
+      <h2>Operator login</h2>
+      <form id="login-form" autocomplete="on">
+        <div class="field"><label for="login-user">Username</label><input id="login-user" name="username" autocomplete="username" required></div>
+        <div class="field"><label for="login-pass">Password</label><input id="login-pass" name="password" type="password" autocomplete="current-password" required></div>
+        <button class="btn" type="submit">Log in</button>
+        <p class="msg" id="login-msg" role="alert"></p>
+      </form>
+    </section>
+
+    <div id="ops-panel" hidden>
+      <div class="ops-grid">
+        <section class="card wide">
+          <h2>Press rules</h2>
+          <form id="settings-form">
+            <div class="field"><label for="set-cooldown">Cooldown between presses (seconds)</label><input id="set-cooldown" type="number" min="1" step="1" required></div>
+            <div class="field"><label for="set-cap">Daily press limit</label><input id="set-cap" type="number" min="1" step="1" required></div>
+            <div class="field"><label for="set-ppp">Presses needed for one plant (1–10)</label><input id="set-ppp" type="number" min="1" max="10" step="1" required><small id="set-ppp-note"></small></div>
+            <button class="btn" type="submit">Save changes</button>
+            <p class="msg" id="settings-msg" role="status"></p>
+          </form>
+        </section>
+
+        <section class="card wide">
+          <h2>Plant locker</h2>
+          <p class="note" style="margin-top:0">Opens the cupboard now. It locks again by itself. The press progress does not change.</p>
+          <button class="btn green" id="unlock-btn" type="button">Open locker</button>
+          <p class="msg" id="unlock-msg" role="status"></p>
+        </section>
+
+        <section class="card wide">
+          <h2>Raspberry Pi health</h2>
+          <div id="pi-box">–</div>
+        </section>
+
+        <section class="card wide">
+          <h2>Latest operator actions</h2>
+          <ul class="log" id="actions-log"><li>–</li></ul>
+        </section>
+      </div>
+      <button class="btn secondary" id="logout-btn" type="button">Log out</button>
     </div>
   </div>
 
@@ -717,6 +766,8 @@ document.querySelectorAll(".range button").forEach(btn => btn.addEventListener("
 
 initContainers();
 loadDashboard(currentRange, false);
+loadAir();
+setInterval(loadAir, 10 * 60 * 1000);   // the back end caches it for 30 min
 setInterval(() => loadDashboard(currentRange, true), GAUGE_REFRESH_MS);
 </script>
 </body>
