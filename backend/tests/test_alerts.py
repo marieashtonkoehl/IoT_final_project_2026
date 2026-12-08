@@ -121,3 +121,45 @@ def test_pi_hot_and_disk_full(sent):
     send(HEALTH_TOPIC, health())
     send(HEALTH_TOPIC, health(cpu_temp_c=80, disk_used_pct=95))
     assert sent == ["Pi too hot", "Pi disk almost full"]
+
+
+    
+
+# Soil (POST /readings)
+
+
+def test_dry_soil_alerts_once(client, sent):
+    client.post("/readings", json=reading(10))
+    client.post("/readings", json=reading(12))  # still dry: no second alert
+    assert sent == ["Please water the plants"]
+
+
+def test_soil_dry_again_after_wet(client, sent, monkeypatch):
+    monkeypatch.setattr(alerts, "settings", replace(alerts.settings, alert_cooldown_seconds=0))
+    client.post("/readings", json=reading(10))
+    client.post("/readings", json=reading(40))  # watered
+    client.post("/readings", json=reading(10))  # dry again
+    assert sent == ["Please water the plants", "Please water the plants"]
+
+
+def test_no_soil_value_no_alert(client, sent):
+    client.post("/readings", json=reading(None))
+    assert sent == []
+
+
+def test_failed_send_does_not_break_reading(client, monkeypatch):
+    monkeypatch.setattr(alerts, "settings", replace(alerts.settings, alert_target="test-topic"))
+    monkeypatch.setattr(alerts, "_send_in_background", lambda *args: alerts.post(*args))
+    # conftest makes urlopen fail: the alert is lost, the reading is not.
+    response = client.post("/readings", json=reading(10))
+    assert response.status_code == 200
+
+
+# Plant earned (POST /presses)
+
+
+def test_plant_earned_alert(client, sent):
+    # conftest: 3 presses per plant, cooldown 10 s
+    for second in ("00", "20", "40"):
+        client.post("/presses", json=make_press(f"2026-11-20T11:00:{second}Z"))
+    assert sent == ["Plant earned!"]
