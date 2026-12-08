@@ -31,7 +31,7 @@ def test_weather_defaults(monkeypatch):
     for name in ("WEATHER_LAT", "WEATHER_LON", "WEATHER_REFRESH_SECONDS", "WEATHER_ENABLED"):
         monkeypatch.setenv(name, "")
     loaded = config.load_settings()
-    assert (loaded.weather_lat, loaded.weather_lon) == (43.271, -2.939)  # Deusto campus
+    assert (loaded.weather_lat, loaded.weather_lon) == (43.2710, -2.9455)  # station in stations.geojson
     assert loaded.weather_refresh_seconds == 900
     assert loaded.weather_enabled is True
 

@@ -205,7 +205,7 @@ InfluxDB 2, in Docker on the Pi. It is the only database.
 |---|---|---|---|
 | `weather` | `station_id` | `temp_c` (float, °C, at 2 m)<br/>`humidity_pct` (float, %, relative, at 2 m)<br/>`precipitation_mm` (float, mm, rain + showers + snow in the preceding 15 min)<br/>`wind_kmh` (float, km/h, at 10 m)<br/>`cloud_cover_pct` (float, %)<br/>`weather_code` (int, WMO code, e.g. 0 = clear sky, 3 = overcast, 61 = slight rain)<br/>`is_day` (bool) | Every `WEATHER_REFRESH_SECONDS` (default 900 = 15 min) when the fetch from Open-Meteo worked (#36) |
 
-- Outdoor weather at `WEATHER_LAT` / `WEATHER_LON` (default: Deusto campus, Bilbao) from Open-Meteo (`/v1/forecast`, `current=...`): no API key, free for non-commercial use. Attribution "Weather data by Open-Meteo.com" (CC BY 4.0), returned by `GET /weather` for the page.
+- Outdoor weather at `WEATHER_LAT` / `WEATHER_LON` (default: the station position from `frontend/data/stations.geojson`, 43.2710, -2.9455) from Open-Meteo (`/v1/forecast`, `current=...`): no API key, free for non-commercial use. Attribution "Weather data by Open-Meteo.com" (CC BY 4.0), returned by `GET /weather` for the page.
 - Time = when Open-Meteo observed the values (`current.time`, converted to UTC), not when the back end fetched them. Open-Meteo updates every 15 min, so fetching the same value twice writes the same point again (same series and time), not a second one.
 - Fetch failed (no internet, Open-Meteo down, unexpected answer) → no point; the back end keeps the last value in memory and tries again next time. `WEATHER_ENABLED=false` → no points at all.
 - Purpose: compare pollinator sightings (presses) with outdoor temperature, rain and wind (user story #10).

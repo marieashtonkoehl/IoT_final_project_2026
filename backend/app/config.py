@@ -107,9 +107,9 @@ class Settings:
     soil_dry_pct: int = 20
 
     # Outdoor weather from Open-Meteo (#36), see app/weather.py.
-    # Default: Deusto campus, Bilbao.
-    weather_lat: float = 43.271
-    weather_lon: float = -2.939
+    # Default: the station position from frontend/data/stations.geojson.
+    weather_lat: float = 43.2710
+    weather_lon: float = -2.9455
     weather_refresh_seconds: int = 900  # Open-Meteo updates "current" every 15 min
     weather_enabled: bool = True  # False = no thread, no requests (offline work, tests)
 
@@ -144,8 +144,8 @@ def load_settings() -> Settings:
         broker_host=_get_str("BROKER_HOST", "localhost"),
         broker_port=_get_int("BROKER_PORT", 1883),
         soil_dry_pct=_get_int("SOIL_DRY_PCT", 20),
-        weather_lat=_get_float("WEATHER_LAT", 43.271),
-        weather_lon=_get_float("WEATHER_LON", -2.939),
+        weather_lat=_get_float("WEATHER_LAT", 43.2710),
+        weather_lon=_get_float("WEATHER_LON", -2.9455),
         # At least 60 s: Open-Meteo is free, so don't ask it in a tight loop
         # (and 0 would never wait at all).
         weather_refresh_seconds=max(60, _get_int("WEATHER_REFRESH_SECONDS", 900)),
