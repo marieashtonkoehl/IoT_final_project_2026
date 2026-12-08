@@ -6,8 +6,8 @@ Shows: charts and live gauges, station status, progress towards the next plant, 
 
 Files:
 
-- `index.html`: the web page at `/`, with three tabs (#33, #35, #45, #46):
-  - **Dashboard**: progress towards the next plant, conditions levels, "Please water the plants" reminder when the soil is dry (#43), live gauges, presses per day, sightings vs passers-by, presses per clock hour, sightings vs conditions, condition charts, station and locker state in the status row.
+- `index.html`: the web page at `/`, with three tabs (#33, #35, #45, #46, #114):
+  - **Dashboard**: progress towards the next plant, conditions levels, outdoor air quality, outdoor weather, "Please water the plants" reminder when the soil is dry (#43), live gauges, presses per day, the Report section, sightings vs passers-by, presses per clock hour (average and median), sightings vs conditions, condition charts, station and locker state in the status row.
   - **Map**: the station and planned sites, and Bilbao green spaces.
   - **Operations** (login): open the locker, change cooldown / daily limit / presses per plant, device health with maintenance hints, latest operator actions.
   `?demo` shows sample values without the back end.
@@ -19,9 +19,12 @@ Files:
 Notes:
 
 - Charts and gauges: **Apache ECharts**. The ECharts file (`echarts.min.js`) is kept in this folder, not loaded from a CDN, so the page works without internet.
-- Data: only from the back end's REST endpoints (JSON): `/api/dashboard`, `/report`, `/conditions`, `/status`, `/air-quality`, `/session`, `/login`, `/logout`, `/settings`, `/pi-status`, `/locker/unlock`, `/operator-actions`. The page never talks to MQTT or the database.
+- Data: only from the back end's REST endpoints (JSON): `/api/dashboard`, `/report`, `/conditions`, `/status`, `/air-quality`, `/weather`, `/session`, `/login`, `/logout`, `/settings`, `/pi-status`, `/locker/unlock`, `/operator-actions`. The page never talks to MQTT or the database.
 - Refresh: gauges, levels and progress every 10 s (`GAUGE_REFRESH_MS` at the top of the page script). The charts load `/api/dashboard` on opening and when the range changes. They show the last 24 h by default (picker: 24 h / 7 d / 30 d), with times in local time (Europe/Madrid).
 - #45 charts (sightings vs passers-by, presses per clock hour, sightings vs conditions) come from `/report`, which only has 7 d or 30 d: with "24 h" they show the last 7 days. "Plants planted" counts the last 30 days.
+- **Report** section (#114, after "Sightings per day"): from the same `/report` answer as the #45 charts (no extra request), for the range picked at the top (24 h → last 7 days, said in the subtitle with the dates). Summary tiles (sightings, average and median per day, best day, plants earned by presses, manual unlocks, days counted), a weekly table (presses, change vs the week before in green / red, passers-by, plants; partial weeks are marked, the change only shows between two full weeks) and the environment averages. A value the back end sends as `null` shows as "–", never 0. No data in the range, or `/report` fails → "No data in this period yet"; the rest of the page keeps working.
+- **Weather outside** card (#114, next to "Outdoor air quality"): temperature, precipitation, wind and a short text for the WMO weather code from `/weather` (the back end asks Open-Meteo every 15 min; the page reloads `/weather` every 10 min, `WEATHER_REFRESH_MS`). "Observed HH:MM" in local time (Europe/Madrid). Older than 1 h (`stale`) → values greyed out with "Weather not updated for over 1 h". Nothing fetched yet (e.g. `WEATHER_ENABLED=false`) or `/weather` fails → "Weather not available", no banner.
+- Credit: the weather card always shows "Weather data by Open-Meteo.com" with a link to open-meteo.com, as Open-Meteo's licence (CC BY 4.0) asks.
 - Map: **Leaflet**, kept in `leaflet/` (no CDN). The background map tiles come from OpenStreetMap and need internet; without internet the stations and green spaces still show, but without the background map.
 
 Endpoints → [docs/architecture.md](../docs/architecture.md#rest-endpoints).
