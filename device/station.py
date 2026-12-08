@@ -107,6 +107,10 @@ OFFLINE_BUFFER_FILE = REPO_ROOT / (os.getenv("OFFLINE_BUFFER_FILE", "").strip()
 
 # Locker (#41): seconds the latch stays open after an unlock command
 LATCH_RELOCK_SECONDS = env_int("LATCH_RELOCK_SECONDS", 60)
+# SGP30 baseline (#86): minutes of running before the FIRST save when the sensor
+# learned from zero. Empty = 720 (12 h, Sensirion). Shorter (e.g. 60) saves a
+# less settled baseline earlier; the sensor keeps correcting it afterwards.
+SGP30_FIRST_SAVE_MINUTES = env_int("SGP30_FIRST_SAVE_MINUTES", 720)
 # Night mode (#57): below this light value (light_pct, %) it is night. LEDs off,
 # presses ignored. Empty = 10 (same "dark" limit as backend/app/conditions.py).
 # 0 = night mode off (e.g. for a demo in a dark room).
@@ -296,9 +300,9 @@ class Sgp30Reader:
                 log.warning("SGP30 baseline could not be restored (%s).", err)
         if not restored:
             log.info("SGP30: no saved baseline (or older than 7 days), learning from zero. "
-                     "First save after 12 h of running.")
+                     "First save after %d min of running.", SGP30_FIRST_SAVE_MINUTES)
         now = time.monotonic()
-        self._schedule = SaveSchedule(restored, now)
+        self._schedule = SaveSchedule(restored, now, first_save=SGP30_FIRST_SAVE_MINUTES * 60)
         self._next_humidity = now          # send the humidity right away
 
     def _send_humidity(self):

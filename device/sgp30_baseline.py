@@ -78,10 +78,11 @@ def save_baseline(path, eco2_base, tvoc_base, now=None):
 class SaveSchedule:
     """When may the baseline be saved next? Times are time.monotonic() seconds."""
 
-    def __init__(self, restored, started):
+    def __init__(self, restored, started, first_save=FIRST_SAVE_NEW):
         # Restored baseline: reliable right away, save after 1 h.
-        # Learned from zero: wait 12 h before the first save.
-        self.next_save = started + (SAVE_EVERY if restored else FIRST_SAVE_NEW)
+        # Learned from zero: wait first_save seconds (default 12 h, from .env
+        # SGP30_FIRST_SAVE_MINUTES) before the first save.
+        self.next_save = started + (SAVE_EVERY if restored else first_save)
 
     def due(self, now):
         return now >= self.next_save

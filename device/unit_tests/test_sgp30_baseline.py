@@ -55,6 +55,13 @@ def test_learned_from_zero_first_save_after_12_h_then_hourly():
     assert schedule.due(FIRST_SAVE_NEW + SAVE_EVERY)
 
 
+def test_first_save_can_be_earlier():
+    # SGP30_FIRST_SAVE_MINUTES=60 in .env
+    schedule = SaveSchedule(restored=False, started=0, first_save=3600)
+    assert not schedule.due(3599)
+    assert schedule.due(3600)
+    
+
 def test_restored_baseline_saved_after_1_h():
     schedule = SaveSchedule(restored=True, started=0)
     assert not schedule.due(SAVE_EVERY - 1)
