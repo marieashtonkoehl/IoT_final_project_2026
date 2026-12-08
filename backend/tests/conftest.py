@@ -33,6 +33,8 @@ os.environ["MAX_FUTURE_SKEW_SECONDS"] = "300"
 os.environ["MAX_UNLOCK_DELAY_SECONDS"] = "10000000"
 # No weather thread, no requests to Open-Meteo (#36).
 os.environ["WEATHER_ENABLED"] = "false"
+# Alerts off (#42): wins over the real topic in your own .env.
+os.environ["ALERT_TARGET"] = ""
 
 import json  # noqa: E402  (imports after the settings on purpose)
 from dataclasses import replace  # noqa: E402
@@ -43,7 +45,7 @@ import paho.mqtt.client as paho  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import auth, logging_setup, main, mqtt, storage, weather  # noqa: E402
+from app import alerts, auth, logging_setup, main, mqtt, storage, weather  # noqa: E402
 from app.main import app  # noqa: E402
 
 # The "server time" in the tests. Later than every timestamp the tests use
@@ -129,6 +131,23 @@ def no_internet(monkeypatch):
     yield
     weather.forget()
 
+
+@pytest.fixture(autouse=True)
+def no_alerts(monkeypatch):
+    """No alert states from other tests, and any request to ntfy.sh fails.
+
+    A safety net like no_internet: alerts are off (ALERT_TARGET empty), and
+    even a test that turns them on never reaches the real ntfy.sh.
+    """
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("A test tried to call ntfy.sh (real internet)")
+
+    monkeypatch.setattr(alerts, "urlopen", refuse)
+    alerts.reset()
+    yield
+    alerts.reset()
+    
 
 class FakeBroker:
     """Stands in for the paho client: records what would be published.

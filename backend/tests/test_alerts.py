@@ -1,0 +1,105 @@
+"""Tests for the ntfy alerts (#42).
+
+No test ever reaches the real ntfy.sh: conftest.py sets ALERT_TARGET="" and
+makes alerts.urlopen fail. Tests that need alerts ON use the `sent` fixture:
+it turns them on with a fake topic and records each alert instead of sending.
+"""
+
+import json
+from dataclasses import replace
+
+import pytest
+
+from app import alerts, mqtt
+from conftest import make_press
+
+STATUS_TOPIC = "pollinator/deusto-ria-01/status"
+HEALTH_TOPIC = "pollinator/deusto-ria-01/pi_health"
+ONLINE = {"station_id": "deusto-ria-01", "timestamp": "2026-12-01T11:00:00Z",
+          "online": True, "locker": "locked"}
+LAST_WILL = {"station_id": "deusto-ria-01", "online": False}
+
+
+def reading(soil_pct):
+    return {"station_id": "deusto-ria-01", "timestamp": "2026-12-01T11:00:00Z",
+            "soil_moisture_pct": soil_pct}
+
+
+def health(cpu_temp_c=50.0, disk_used_pct=40.0):
+    return {"station_id": "deusto-ria-01", "timestamp": "2026-12-01T11:00:00Z",
+            "cpu_temp_c": cpu_temp_c, "cpu_load_1m": 0.3, "disk_used_pct": disk_used_pct}
+
+
+def send(topic, body):
+    mqtt.handle_message(topic, json.dumps(body).encode())
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Alerts on (fake topic), and every alert is recorded instead of sent."""
+    monkeypatch.setattr(alerts, "settings", replace(alerts.settings, alert_target="test-topic"))
+    titles = []
+    monkeypatch.setattr(alerts, "_send_in_background", lambda title, *rest: titles.append(title))
+    return titles
+
+
+# Pure functions
+
+
+def test_is_new_problem():
+    assert alerts.is_new_problem(None, True)  # first value is a problem
+    assert alerts.is_new_problem(False, True)  # ok -> problem
+    assert not alerts.is_new_problem(True, True)  # still the same problem
+    assert not alerts.is_new_problem(True, False)  # problem solved
+    assert not alerts.is_new_problem(None, False)
+
+
+def test_cooldown_over():
+    assert alerts.cooldown_over(100.0, None, 3600)
+    assert not alerts.cooldown_over(100.0, 50.0, 3600)
+    assert alerts.cooldown_over(4000.0, 50.0, 3600)
+
+
+# On / off
+
+
+def test_no_alert_when_target_empty(monkeypatch):
+    calls = []
+    monkeypatch.setattr(alerts, "_send_in_background", lambda *args: calls.append(args))
+    assert not alerts.send_alert("x", "Title", "Message")
+    assert calls == []
+
+
+def test_cooldown_blocks_same_key(sent):
+    assert alerts.send_alert("x", "First", "m")
+    assert not alerts.send_alert("x", "Second", "m")
+    assert alerts.send_alert("y", "Other key", "m")
+    assert sent == ["First", "Other key"]
+
+
+# The HTTP request itself
+
+
+def test_post_builds_ntfy_request(monkeypatch):
+    monkeypatch.setattr(alerts, "settings", replace(alerts.settings, alert_target="test-topic"))
+    requests = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(request, timeout):
+        requests.append(request)
+        return Answer()
+
+    monkeypatch.setattr(alerts, "urlopen", fake_urlopen)
+    assert alerts.post("Pi too hot", "CPU 80 C", "high", "fire")
+    request = requests[0]
+    assert request.full_url == "https://ntfy.sh/test-topic"
+    assert request.data == b"CPU 80 C"
+    assert request.get_header("Title") == "Pi too hot"
+    assert request.get_header("Priority") == "high"
+    assert request.get_header("Authorization") is None  # no token set
