@@ -146,7 +146,7 @@
         <div class="led-text" id="led-text">–</div>
         <div class="facts">
           <span><b id="today">–</b> presses today</span>
-          <span>🌱 <b id="planted">–</b> plants planted</span>
+          <span>🌱 <b id="planted">–</b> plants planted (last 30 days)</span>
           <span id="plants">–</span>
         </div>
       </div>
@@ -396,7 +396,7 @@ function renderPresses(list) {
 // #45: sightings (bars) vs people passing by (line, ultrasonic sensor), per day
 function renderPassersby(passList, pressList) {
   const pass = passList || [];
-  if (!toggle("pass-chart", "pass-nodata", pass.length > 0)) return;
+  if (!toggle("pass-chart", "pass-nodata", pass.some(r => r.count > 0))) return;
   const presses = Object.fromEntries((pressList || []).map(r => [r.date, Number(r.count || 0)]));
   passChart.resize();
   passChart.setOption({
@@ -432,7 +432,7 @@ function renderHours(list) {
   });
 }
 
-// #45: presses vs temperature / humidity / TVOC / eCO2 (one dot per hour)
+// #45: presses vs temperature / humidity / TVOC / eCO2 (one dot per day)
 function renderCompare(hourly) {
   for (const key of COMPARE_KEYS) {
     const s = SENSORS.find(x => x.key === key);
