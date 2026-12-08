@@ -149,7 +149,7 @@ Unlock command:
 
 - `trigger` is `target` (count reached) or `manual` (`POST /locker/unlock` on the web page, #60).
 - `command_id` is `"c-"` + a random UUID4 in hex (32 characters). The device ignores a `command_id` it has already handled, because QoS 1 can deliver a command twice. A random ID instead of a counter, so the IDs stay unique after a back end restart.
-- The back end sends `cmd/led` with the current level again when it receives status `"online": true` (device script started or reconnected), because commands are not retained.
+- Commands are not retained, so the back end sends `cmd/led` with the current level again when the device script comes (back) online (#112). The device publishes `"online": true` when it starts, after every MQTT reconnect, and after every latch change. The back end resends on `"online": true` if it has no status yet (back end just started or reconnected to the broker: the retained status counts as the first one), if the last status was `"online": false`, or if `locker` is unchanged. An identical `"online": true` again also resends: after a short network drop the broker may not have sent the last will (keepalive 30 s), and `cmd/led` sent during the drop were lost. If the station was online and only `locker` changed (latch opened or locked again), nothing is sent. `"online": false` never sends anything.
 - While the broker is down, commands are skipped (not queued): the back end logs it and the press is still stored and answered normally. A late unlock could open the cupboard when nobody is there.
 - `level` is absolute, so a repeated LED command does no harm. An unlock command while the locker is already open does nothing.
 - After an unlock, the device script locks the latch again after 60 s and publishes status `locker: locked`.
@@ -167,11 +167,12 @@ InfluxDB 2, in Docker on the Pi. It is the only database.
 
 | Measurement | Tags | Fields (type, unit) | Written when |
 |---|---|---|---|
-| `presses` | `station_id`, `result` (`accepted` / `cooldown` / `daily_cap`) | `count` (int, always 1)<br/>`progress_count` (int, accepted presses in current cycle after this press)<br/>`presses_per_plant` (int, target of the round this press belongs to; missing in points stored before #27)<br/>`press_id` (string, UUID from the device; a field, not a tag, because it is unique per press; missing if the device sent none)<br/>`temperature_c` (float, °C)<br/>`humidity_pct` (float, %)<br/>`light_pct` (float, %)<br/>`pressure_hpa` (float, hPa)<br/>`soil_moisture_pct` (float, %)<br/>`tvoc_ppb` (int, ppb)<br/>`eco2_ppm` (int, ppm)<br/>`motion_count_10min` (int, count) | Every press, accepted or rejected |
+| `presses` | `station_id`, `result` (`accepted` / `cooldown` / `daily_cap`) | `count` (int, always 1)<br/>`progress_count` (int, accepted presses in current cycle after this press)<br/>`presses_per_plant` (int, target of the round this press belongs to; missing in points stored before #27)<br/>`press_id` (string, UUID from the device; a field, not a tag, because it is unique per press; missing if the device sent none)<br/>`temperature_c` (float, °C)<br/>`humidity_pct` (float, %)<br/>`light_pct` (float, %)<br/>`pressure_hpa` (float, hPa)<br/>`soil_moisture_pct` (float, %)<br/>`tvoc_ppb` (int, ppb)<br/>`eco2_ppm` (int, ppm)<br/>`motion_count_10min` (int, count)<br/>`weather_temp_c` (float, °C, outdoor, Open-Meteo)<br/>`weather_precipitation_mm` (float, mm in the preceding 15 min)<br/>`weather_wind_kmh` (float, km/h at 10 m)<br/>`weather_code` (int, WMO weather code) | Every press, accepted or rejected |
 
 - On start (first request), the back end restores the current progress from the newest `presses` point: `progress_count` and its `presses_per_plant`. The press that earns a plant is stored with `progress_count` = `presses_per_plant` (e.g. 10 of 10), so `progress_count >= presses_per_plant` (or 0) means a new round at 0 with the current setting. Otherwise the round goes on with its own `presses_per_plant`, even if the setting was changed since. A point without `presses_per_plant` (stored before #27) is compared with the current setting.
 - The daily cap counts `accepted` presses since midnight Europe/Madrid (the query converts that local midnight to UTC).
 - A sensor value that was `null` in the JSON is missing from the point (see general rules).
+- The four `weather_*` fields (#36) are optional: the back end adds its cached outdoor weather (see `weather` below) only if it was fetched less than 1 hour ago and observed within 1 hour of the press. Otherwise they are missing (no internet, `WEATHER_ENABLED=false`, a press sent late from the offline buffer, points stored before #36). The back end never calls Open-Meteo during a press.
 - The tag `result` has the same name as the `result` column InfluxDB adds to every query answer. So the back end's queries end with `|> keep(columns: ["_time", "_value"])` and the tag never reaches the answer (otherwise: a "duplicated names" warning on every query, and `record.values["result"]` is ambiguous). To read the tag in Python, rename it in Flux first (e.g. `|> rename(columns: {result: "press_result"})`) and keep the new name, or use `record.row`.
 
 ### `environment`
@@ -201,6 +202,17 @@ InfluxDB 2, in Docker on the Pi. It is the only database.
 | Measurement | Tags | Fields (type, unit) | Written when |
 |---|---|---|---|
 | `pi_status` | `station_id` | `cpu_temp_c` (float, °C)<br/>`cpu_load_1m` (float, load average)<br/>`disk_used_pct` (float, %) | Every Pi health message (every 5 min, from cron) |
+
+### `weather`
+
+| Measurement | Tags | Fields (type, unit) | Written when |
+|---|---|---|---|
+| `weather` | `station_id` | `temp_c` (float, °C, at 2 m)<br/>`humidity_pct` (float, %, relative, at 2 m)<br/>`precipitation_mm` (float, mm, rain + showers + snow in the preceding 15 min)<br/>`wind_kmh` (float, km/h, at 10 m)<br/>`cloud_cover_pct` (float, %)<br/>`weather_code` (int, WMO code, e.g. 0 = clear sky, 3 = overcast, 61 = slight rain)<br/>`is_day` (bool) | Every `WEATHER_REFRESH_SECONDS` (default 900 = 15 min) when the fetch from Open-Meteo worked (#36) |
+
+- Outdoor weather at `WEATHER_LAT` / `WEATHER_LON` (default: the station position from `frontend/data/stations.geojson`, 43.2710, -2.9455) from Open-Meteo (`/v1/forecast`, `current=...`): no API key, free for non-commercial use. Attribution "Weather data by Open-Meteo.com" (CC BY 4.0), returned by `GET /weather` for the page.
+- Time = when Open-Meteo observed the values (`current.time`, converted to UTC), not when the back end fetched them. Open-Meteo updates every 15 min, so fetching the same value twice writes the same point again (same series and time), not a second one.
+- Fetch failed (no internet, Open-Meteo down, unexpected answer) → no point; the back end keeps the last value in memory and tries again next time. `WEATHER_ENABLED=false` → no points at all.
+- Purpose: compare pollinator sightings (presses) with outdoor temperature, rain and wind (user story #10).
 
 ### `settings`
 
@@ -240,7 +252,7 @@ Example in InfluxDB line protocol (one accepted press):
 presses,station_id=deusto-ria-01,result=accepted count=1i,progress_count=7i,presses_per_plant=10i,temperature_c=17.4,humidity_pct=62.0,light_pct=71.3,pressure_hpa=1016.8,soil_moisture_pct=38.5,tvoc_ppb=120i,eco2_ppm=450i,motion_count_10min=14i 1795174925000000000
 ```
 
-Not yet defined: external weather and air quality data (issues #36, #47), edge AI anomaly flags (issue #48).
+Official outdoor air quality (issue #47) is kept in memory only (cache in `app/air_quality.py`, served by `GET /air-quality`), not stored in InfluxDB. Not yet defined: edge AI anomaly flags (issue #48).
 
 ## Retention and privacy
 

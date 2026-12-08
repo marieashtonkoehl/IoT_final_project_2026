@@ -66,6 +66,15 @@ FLOAT_FIELDS = {
     "cpu_temp_c",
     "cpu_load_1m",
     "disk_used_pct",
+    # `weather` (#36)
+    "temp_c",
+    "precipitation_mm",
+    "wind_kmh",
+    "cloud_cover_pct",
+    # weather stored with a press (#36)
+    "weather_temp_c",
+    "weather_precipitation_mm",
+    "weather_wind_kmh",
 }
 INT_FIELDS = {
     "tvoc_ppb",
@@ -81,6 +90,11 @@ INT_FIELDS = {
     "daily_cap",
     # `rewards` (#41)
     "presses_in_cycle",
+    # `weather` and `presses` (#36): WMO weather code, e.g. 61 = slight rain
+    "weather_code",
+}
+BOOL_FIELDS = {
+    "is_day",  # `weather` (#36)
 }
 
 # The two ways a plant can be earned (tag `trigger` of `rewards`).
@@ -107,6 +121,27 @@ PRESS_SENSOR_FIELDS = ENVIRONMENT_FIELDS + ["motion_count_10min"]
 # Pi health values (from MQTT) that go to `pi_status`.
 PI_STATUS_FIELDS = ["cpu_temp_c", "cpu_load_1m", "disk_used_pct"]
 
+# Outdoor weather from Open-Meteo (#36) that goes to `weather`.
+# Same names as the attributes of weather.Weather.
+WEATHER_FIELDS = [
+    "temp_c",
+    "humidity_pct",
+    "precipitation_mm",
+    "wind_kmh",
+    "cloud_cover_pct",
+    "weather_code",
+    "is_day",
+]
+
+# Weather stored with a press (#36): field on `presses` -> weather.Weather attribute.
+# Only the values useful to compare with pollinator activity.
+PRESS_WEATHER_FIELDS = {
+    "weather_temp_c": "temp_c",
+    "weather_precipitation_mm": "precipitation_mm",
+    "weather_wind_kmh": "wind_kmh",
+    "weather_code": "weather_code",
+}
+
 
 
 # Building records (no database needed, easy to test)
@@ -126,6 +161,8 @@ def clean_fields(values: Dict[str, object]) -> Dict[str, object]:
             fields[name] = float(value)  # 62 -> 62.0
         elif name in INT_FIELDS:
             fields[name] = int(value)
+        elif name in BOOL_FIELDS:
+            fields[name] = bool(value)
         else:
             # A field that is not in the tables above is a bug in this file.
             raise ValueError(f"No type known for field '{name}'")
@@ -133,7 +170,7 @@ def clean_fields(values: Dict[str, object]) -> Dict[str, object]:
 
 
 def press_record(
-    press: PressIn, result: str, progress_count: int, presses_per_plant: int
+    press: PressIn, result: str, progress_count: int, presses_per_plant: int, weather=None
 ) -> dict:
     """The `presses` point for one press. Written for EVERY press,
     accepted or rejected (the `result` tag says which).
@@ -144,11 +181,16 @@ def press_record(
     change on the web page only applies from the next round, so after a
     restart the back end needs to know the target of the CURRENT round,
     not the newest setting (see restore_progress).
+    weather = a weather.Weather to add as weather_* fields (#36), or None
+    (no fresh weather): then the point is exactly as without weather.
     """
     values = {name: getattr(press, name) for name in PRESS_SENSOR_FIELDS}
     values["count"] = 1  # always 1, so InfluxDB can sum presses per hour/day
     values["progress_count"] = progress_count
     values["presses_per_plant"] = presses_per_plant
+    if weather is not None:
+        for field_name, attribute in PRESS_WEATHER_FIELDS.items():
+            values[field_name] = getattr(weather, attribute)
     fields = clean_fields(values)
     # press_id is a FIELD, not a tag: it is different for every press, and
     # every new tag value starts a new series (one series per press would make
@@ -198,6 +240,21 @@ def pi_status_record(health: PiHealthIn) -> dict:
         "tags": {"station_id": health.station_id},
         "fields": clean_fields({name: getattr(health, name) for name in PI_STATUS_FIELDS}),
         "time": health.timestamp,
+    }
+
+
+def weather_record(station_id: str, weather) -> dict:
+    """The `weather` point for one Open-Meteo value (#36), every 15 min.
+
+    weather = a weather.Weather. Time = when Open-Meteo observed it
+    (observed_at), not when we fetched it: fetching the same value twice
+    writes the same point again, not a second one.
+    """
+    return {
+        "measurement": "weather",
+        "tags": {"station_id": station_id},
+        "fields": clean_fields({name: getattr(weather, name) for name in WEATHER_FIELDS}),
+        "time": weather.observed_at,
     }
 
 
@@ -1298,12 +1355,15 @@ def forget_progress_count(station_id: str) -> None:
         _progress.pop(station_id, None)
 
 
-def save_press(press: PressIn, result: str, progress_count: int, presses_per_plant: int) -> None:
+def save_press(
+    press: PressIn, result: str, progress_count: int, presses_per_plant: int, weather=None
+) -> None:
     """Write one press (accepted or rejected) to `presses`.
 
     presses_per_plant = target of the round this press belongs to.
+    weather = cached weather.Weather to store with it (#36), or None.
     """
-    _store().write([press_record(press, result, progress_count, presses_per_plant)])
+    _store().write([press_record(press, result, progress_count, presses_per_plant, weather)])
 
 
 def save_reward(
@@ -1332,6 +1392,11 @@ def save_reading(reading: ReadingIn) -> None:
 def save_pi_health(health: PiHealthIn) -> None:
     """Write one Pi health message to `pi_status`."""
     _store().write([pi_status_record(health)])
+
+
+def save_weather(station_id: str, weather) -> None:
+    """Write one Open-Meteo value (a weather.Weather) to `weather` (#36)."""
+    _store().write([weather_record(station_id, weather)])
 
 
 def get_latest_environment(station_id: str) -> Dict[str, object]:

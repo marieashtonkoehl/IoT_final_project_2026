@@ -10,6 +10,7 @@ This file only connects the pieces:
 - rules.py  : cooldown / daily cap / presses-per-plant decisions
 - storage.py: reading and writing the database (InfluxDB)
 - mqtt.py   : station status, Pi health and commands (MQTT broker)
+- weather.py: outdoor weather from Open-Meteo (background refresh + cache)
 - auth.py   : login for the web page (password hash, sessions)
 - config.py : settings from .env
 """
@@ -24,7 +25,7 @@ from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Res
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import air_quality, analytics, auth, logging_setup, mqtt, rules, storage
+from app import air_quality, analytics, auth, logging_setup, mqtt, rules, storage, weather
 from app.config import REPO_ROOT, settings
 from app.models import (
     AirQualityOut,
@@ -42,6 +43,7 @@ from app.models import (
     SettingsOut,
     StatusOut,
     UnlockOut,
+    WeatherOut,
 )
 from app.conditions import air_quality_level, pollinator_level, soil_is_dry
 
@@ -64,17 +66,21 @@ async def lifespan(app: FastAPI):
 
     Start: connect to the MQTT broker in the background (mqtt.start never
     blocks or crashes, so the back end also starts while the broker is down).
+    Start the weather refresher thread (weather.start, also never blocks;
+    nothing with WEATHER_ENABLED=false, as in the tests).
     No database work at start-up on purpose: the settings and the progress
     count are read on the first request (see storage.get_current_settings
     and storage.get_progress).
-    End: disconnect from the broker, close the database.
+    End: stop the weather thread, disconnect from the broker, close the database.
     """
     # Here and not at import: runs after uvicorn set up its own loggers,
     # and the tests (no server start) don't write log files.
     logging_setup.setup_logging()
     auth.check_login_config()  # ERROR in the log if nobody can log in
     mqtt.start()
+    weather.start()
     yield
+    weather.stop()
     mqtt.stop()
     storage.close()
 
@@ -252,7 +258,9 @@ def health() -> HealthOut:
         "midnight Europe/Madrid) → `daily_cap`\n"
         "3. otherwise → `accepted`, and `count` goes up by 1\n\n"
         "`cooldown_s` and `daily_cap` are the current settings (`GET /settings`).\n\n"
-        "Every press (accepted or not) is stored in InfluxDB, measurement `presses`.\n\n"
+        "Every press (accepted or not) is stored in InfluxDB, measurement `presses`. "
+        "If the back end has outdoor weather younger than 1 h (Open-Meteo, #36), "
+        "it is added as `weather_*` fields; Open-Meteo is never called during a press.\n\n"
         "When `count` reaches `presses_per_plant`, the back end sends the unlock "
         "command (MQTT `cmd/unlock`) and stores a `rewards` point "
         "(`trigger: target`). The answer shows the full count "
@@ -344,8 +352,12 @@ def post_press(press: PressIn) -> PressOut:
     #    new count: if the database is down, this raises (-> 503) and the
     #    count stays as it was. The round's target is saved with it, so a
     #    restart knows it (see storage.restore_progress).
+    #    The cached outdoor weather goes with it if it is fresh (#36). Only
+    #    memory is read here, never Open-Meteo: the press stays fast and
+    #    works offline. None = no weather fields, nothing else changes.
+    press_weather = weather.for_press(press.timestamp)
     try:
-        storage.save_press(press, result, count, round_target)
+        storage.save_press(press, result, count, round_target, press_weather)
     except storage.StorageUnavailable:
         # A timeout does not prove that nothing was saved: InfluxDB may have
         # written the point anyway. So forget the count in memory; the next
@@ -622,6 +634,64 @@ def get_air_quality() -> AirQualityOut:
         cache_seconds=settings.aq_cache_seconds,
     )
     return AirQualityOut(**data)
+
+
+@app.get(
+    "/weather",
+    response_model=WeatherOut,
+    tags=["web page"],
+    summary="Outdoor weather from Open-Meteo (newest cached value)",
+    description=(
+        "Newest outdoor weather the back end fetched from Open-Meteo (#36): "
+        "temperature, humidity, precipitation, wind, cloud cover, WMO weather "
+        "code, day / night, `observed_at` and `fetched_at` (UTC). Refreshed in "
+        "the background every `WEATHER_REFRESH_SECONDS` (default 15 min); this "
+        "endpoint only reads the cache and never calls Open-Meteo.\n\n"
+        "`stale`: `true` if the values are older than 1 hour. Nothing fetched "
+        "yet (just started, no internet, or `WEATHER_ENABLED=false`): still "
+        "200, all values `null` and `stale: true`. The weather is extra "
+        "information, not a reason for an error.\n\n"
+        "The page must show `attribution` (\"Weather data by Open-Meteo.com\") "
+        "with a link to `attribution_url`.\n\n"
+        "No login needed (read-only)."
+    ),
+)
+def get_weather() -> WeatherOut:
+    cached = weather.latest()
+    attribution = {
+        "source": weather.SOURCE,
+        "attribution": weather.ATTRIBUTION,
+        "attribution_url": weather.ATTRIBUTION_URL,
+    }
+    if cached is None:
+        return WeatherOut(
+            temp_c=None,
+            humidity_pct=None,
+            precipitation_mm=None,
+            wind_kmh=None,
+            cloud_cover_pct=None,
+            weather_code=None,
+            is_day=None,
+            observed_at=None,
+            fetched_at=None,
+            stale=True,
+            **attribution,
+        )
+    value, fetched_at = cached
+    return WeatherOut(
+        temp_c=value.temp_c,
+        humidity_pct=value.humidity_pct,
+        precipitation_mm=value.precipitation_mm,
+        wind_kmh=value.wind_kmh,
+        cloud_cover_pct=value.cloud_cover_pct,
+        weather_code=value.weather_code,
+        is_day=value.is_day,
+        observed_at=value.observed_at,
+        fetched_at=fetched_at,
+        stale=not weather.is_fresh(fetched_at, weather.now_utc()),
+        **attribution,
+    )
+
 
 # Operations (#60): login, manual unlock, action log
 

@@ -57,7 +57,7 @@ Notes:
 - The back end is the only part that reads from or writes to InfluxDB.
 - The Mosquitto port is bound to `127.0.0.1`, so only programs on the Pi can reach the broker.
 - InfluxDB 2 and Mosquitto run in Docker, from the same `compose.yaml`.
-- External data (weather, air quality, Bilbao green spaces) is fetched by the back end later (issues #36, #46, #47). Not shown in the diagram.
+- External data, not shown in the diagram: the back end fetches outdoor weather from Open-Meteo (#36, see "Other data flows") and official air quality from Open Data Euskadi (#47). The Bilbao green spaces are a static GeoJSON file (`frontend/data/bilbao-parks.geojson`, from OpenStreetMap) loaded by the web page map (#46, #116), not fetched by the back end.
 - No Grafana. The web page is the only dashboard.
 
 ## Components
@@ -70,8 +70,8 @@ Notes:
 | Pi status script | Python, `scripts/` | Reads CPU temperature, load, disk; publishes Pi health to MQTT | cron, every 5 min |
 | MQTT broker | Mosquitto | Station status and Pi health → back end; commands → device. Port bound to `127.0.0.1` | Docker (`compose.yaml`) |
 | Back end | FastAPI + Uvicorn, InfluxDB client, MQTT client | Receives presses and readings, applies cooldown / daily cap / presses per plant, writes to and reads from InfluxDB, subscribes to status and health, publishes commands, REST API and login for the web page | systemd service |
-| Database | InfluxDB 2, one bucket `pollinator`, retention "never" | Only database. Stores presses, readings, footfall, unlocks, Pi health, settings, operator actions | Docker (`compose.yaml`) |
-| Web page | HTML / CSS / JavaScript, Apache ECharts (file kept in `frontend/`, no CDN), map library (open, #46) | Dashboard for operators and partners: login, charts, live gauges, station status, progress, map, settings, manual unlock | Files served by FastAPI (same server as the API); the page runs in the user's browser |
+| Database | InfluxDB 2, one bucket `pollinator`, retention "never" | Only database. Stores presses, readings, footfall, unlocks, Pi health, outdoor weather, settings, operator actions | Docker (`compose.yaml`) |
+| Web page | HTML / CSS / JavaScript, Apache ECharts (file kept in `frontend/`, no CDN), Leaflet 1.9.4 + OpenStreetMap tiles (Leaflet file kept in `frontend/leaflet/`, no CDN; tiles load from OSM) | Dashboard for operators and partners: login, charts, live gauges, station status, progress, map, settings, manual unlock | Files served by FastAPI (same server as the API); the page runs in the user's browser |
 
 Nothing else runs from cron. Timed sensor readings happen inside the device script.
 
@@ -115,6 +115,7 @@ Used by the web page. **Login** = needs the cookie from `POST /login`, else `401
 | GET | `/footfall?from=&to=` | to decide | Passer-by counts per interval |
 | GET | `/rewards?from=&to=` | to decide | Unlocks: time, trigger, presses in cycle |
 | GET | `/pi-status` | – | Latest Pi health: CPU temperature, load, disk, and when it was measured (issue #38) |
+| GET | `/weather` | – | Newest outdoor weather from Open-Meteo (cache, never a live call): `temp_c`, `humidity_pct`, `precipitation_mm`, `wind_kmh`, `cloud_cover_pct`, `weather_code`, `is_day`, `observed_at`, `fetched_at`, `stale` (older than 1 h), `source` (`Open-Meteo`), `attribution` ("Weather data by Open-Meteo.com", the page must show it) + `attribution_url`. Nothing fetched yet → still `200`, values `null`, `stale: true` (issue #36) |
 | GET | `/report?range=7d\|30d` | – | Analytics report over the last 7 or 30 local days (default `30d`, anything else → `422`): presses per day (total, average, median, best day), median and average presses per clock hour, one entry per day (presses, passers-by, plants, presses per 100 passers-by, sensor averages), sensor averages over the range, Monday-start weeks with the change in presses, plant totals. `503` when InfluxDB is down. See [Analytics report](#analytics-report) (issue #44) |
 | GET | `/air-quality` | – | Newest official outdoor air quality of Open Data Euskadi station `OFFICIAL_AQ_STATION` (default `60` = MAZARREDO, Bilbao): `level` (e.g. `Muy buena`), `pollutants`, `measured_at`, `cached`, `stale`, `error`, `disclaimer`. Cached for `AQ_CACHE_SECONDS` (default 30 min); API down → old value with `stale: true`, or `available: false`. Always `200` (issue #47) |
 
@@ -155,7 +156,7 @@ No uptime or offline numbers: the station status (online, locker) is not stored 
    - inside the cooldown → `cooldown`
    - above the daily cap → `daily_cap` (the day runs from midnight to midnight Europe/Madrid; timestamps are still stored in UTC)
    - otherwise → `accepted`
-6. The back end writes the press to the `presses` measurement with tag `result`. Rejected presses are stored too.
+6. The back end writes the press to the `presses` measurement with tag `result`. Rejected presses are stored too. If its cached outdoor weather is younger than 1 h, it adds `weather_temp_c`, `weather_precipitation_mm`, `weather_wind_kmh`, `weather_code` (from memory only, see "Outdoor weather" below).
 7. The back end answers with the result and the progress (`count` = accepted presses since the last unlock).
 8. If the press was accepted, the back end publishes an LED command (`cmd/led`, QoS 1) with the new level. The device script sets the LED bar.
 9. If `count` reaches `presses_per_plant` of the current round (fixed when the round's first press is accepted):
@@ -175,6 +176,7 @@ Commands use QoS 1, so the device may receive the same command twice. Each comma
 
 - **Timed readings**: the device script reads each sensor at its own interval (from `.env`, set after Sprint 1 tests) and sends `POST /readings`. The back end writes `environment` and `footfall` points.
 - **Station status**: the device script publishes its status (QoS 0, retained) when it changes and on start. Its MQTT last will sets `online: false` if it disconnects.
+- **Outdoor weather** (#36): a background thread in the back end asks Open-Meteo (`api.open-meteo.com/v1/forecast`, no API key, free for non-commercial use; not Euskalmet, which needs a registration and a key) for the current weather at `WEATHER_LAT` / `WEATHER_LON`, once at start and then every `WEATHER_REFRESH_SECONDS` (default 900). Timeout 5 s. A good value is kept in memory and written as a `weather` point. On an error the old value stays and the next try is 15 min later; `backend.log` gets one WARNING per failure streak and one INFO when it works again. Presses and `GET /weather` only read the value in memory, so a press never waits for the internet and works offline. `WEATHER_ENABLED=false` → no thread, no requests.
 - **Pi health**: cron starts the Pi status script every 5 min. It publishes CPU temperature, load and disk (QoS 0). The back end writes a `pi_status` point.
 - **Settings change**: a logged-in user changes a setting on the web page → `PUT /settings` (login required, #60) → new `settings` point (`source=web`) + `operator_actions` point, written together. If no value actually changed, nothing is written (no `settings` point, no `operator_actions` point) and the answer is the same as `GET /settings`. `cooldown_s` and `daily_cap` apply to the next press. `presses_per_plant` applies from the next round, never in the middle of one: if the count is 0 it applies at once and the back end sends `cmd/led` with level 0 and the new `max`; otherwise the current round keeps its old target until the plant is earned, and the LED command with level 0 after that unlock carries the new `max`. No restart needed.
 - **First start**: on the first request, if there is no `settings` point for the station, the back end stores the `.env` start values (`source=env`). Not at start-up, so the back end also starts while InfluxDB is down.
@@ -187,6 +189,5 @@ Commands use QoS 1, so the device may receive the same command twice. Each comma
 
 | Topic | Options / current plan | Issue |
 |---|---|---|
-| Map library | Leaflet + OpenStreetMap (planned) | #46 |
 | Alert channel | Telegram or ntfy | #42 |
 | Edge AI | Flag suspicious press bursts (presses vs footfall), model from Lab 6. Runs in the device script or the back end | #48 |
