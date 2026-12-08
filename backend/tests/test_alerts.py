@@ -103,3 +103,21 @@ def test_post_builds_ntfy_request(monkeypatch):
     assert request.get_header("Title") == "Pi too hot"
     assert request.get_header("Priority") == "high"
     assert request.get_header("Authorization") is None  # no token set
+
+
+    
+
+# Station status and Pi health (MQTT)
+
+
+def test_station_offline_alerts_once(sent):
+    send(STATUS_TOPIC, ONLINE)
+    send(STATUS_TOPIC, LAST_WILL)
+    send(STATUS_TOPIC, LAST_WILL)
+    assert sent == ["Station offline"]
+
+
+def test_pi_hot_and_disk_full(sent):
+    send(HEALTH_TOPIC, health())
+    send(HEALTH_TOPIC, health(cpu_temp_c=80, disk_used_pct=95))
+    assert sent == ["Pi too hot", "Pi disk almost full"]
