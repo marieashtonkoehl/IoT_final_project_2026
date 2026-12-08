@@ -114,6 +114,23 @@
   .legend { background:#fff; color:#1e2a1f; padding:8px 10px; border-radius:8px; font:13px system-ui,sans-serif; line-height:1.6; box-shadow:0 1px 6px rgba(0,0,0,.15); }
   .legend i { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:6px; vertical-align:middle; }
 
+  .ops-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px; margin-bottom:14px; }
+  .field { display:flex; flex-direction:column; gap:4px; margin:0 0 12px; }
+  .field label { font-size:.85rem; color:var(--muted); font-weight:600; }
+  .field input { font:inherit; padding:9px 12px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--ink); }
+  .field small { color:var(--muted); }
+  .btn { font:inherit; font-weight:600; padding:9px 18px; border-radius:999px; cursor:pointer; border:1px solid var(--ink); background:var(--ink); color:var(--bg); }
+  .btn.secondary { background:var(--panel); color:var(--ink); border-color:var(--line); }
+  .btn.green { background:var(--meadow); border-color:var(--meadow); color:#fff; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  .msg { margin:10px 0 0; font-size:.9rem; min-height:1.2em; }
+  .msg.ok { color:var(--good); } .msg.err { color:var(--poor); }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:6px 14px; margin:0; }
+  .kv dt { color:var(--muted); } .kv dd { margin:0; font-weight:600; }
+  .log { list-style:none; margin:0; padding:0; font-size:.88rem; }
+  .log li { padding:6px 0; border-bottom:1px solid var(--line); }
+  #lvl-outdoor .why + .why { margin-top:4px; font-size:.78rem; }
+
   footer { text-align:center; color:var(--muted); font-size:.85rem; margin-top:36px; }
 </style>
 </head>
@@ -125,6 +142,7 @@
       <nav class="tabs" role="tablist" aria-label="Page views">
         <button id="tab-dashboard" data-view="dashboard" aria-pressed="true">Dashboard</button>
         <button id="tab-map" data-view="map" aria-pressed="false">Map</button>
+        <button id="tab-ops" data-view="ops" aria-pressed="false">Operations</button>
       </nav>
     </div>
     <div class="range" id="range-controls" role="group" aria-label="Time range">
@@ -605,7 +623,7 @@ async function loadDashboard(range, onlyGauges) {
     }
     setBanner(""); setSource(`Live · ${range}`);
   } catch (err) {
-    if (err.auth) setBanner(`Login required. <a href="${LOGIN_URL}">Log in</a> and come back.`);
+    if (err.auth) setBanner(`Session ended. Open the <b>Operations</b> tab to log in again.`);
     else setBanner(`Cannot reach the station API (${err.message}). The values below may be out of date.`);
     setSource("API unavailable", "bad");
   }
@@ -632,6 +650,36 @@ async function loadDashboard(range, onlyGauges) {
     renderLevel("lvl-air", "air", null);
     showWater(null);
   }
+}
+
+// ---- official outdoor air quality (public, GET /air-quality) ----
+function aqClass(level) {
+  const s = String(level || "").toLowerCase();
+  if (s.startsWith("muy buena") || s.startsWith("buena")) return "good";
+  if (s.startsWith("regular") || s.startsWith("admisible")) return "fair";
+  if (s.startsWith("mala") || s.startsWith("muy mala") || s.startsWith("extremadamente")) return "poor";
+  return "";
+}
+async function loadAir() {
+  const box = $("lvl-outdoor");
+  let d;
+  try {
+    d = DEMO ? { available:true, station:"MAZARREDO", level:"Buena", measured_at:new Date().toISOString(), pollutants:{ NO2:26, PM10:11 }, stale:false, disclaimer:"Official outdoor data (demo)." }
+             : await getJson("/air-quality");
+  } catch (e) { d = { available:false }; }
+  const cls = d.available ? aqClass(d.level) : "";
+  box.className = "level" + (cls ? " " + cls : "");
+  box.querySelector(".value").textContent = d.available ? (d.level || "Unknown") : "Not available";
+  if (!d.available) {
+    $("aq-info").textContent = "The official air quality data cannot be reached right now.";
+    $("aq-disclaimer").textContent = d.disclaimer || "";
+    return;
+  }
+  const t = d.measured_at ? new Date(d.measured_at) : null;
+  const when = t && !isNaN(t) ? t.toLocaleString([], { weekday:"short", hour:"2-digit", minute:"2-digit" }) : (d.measured_at || "");
+  const pol = Object.entries(d.pollutants || {}).slice(0, 4).map(([k, v]) => `${k} ${v}`).join(" · ");
+  $("aq-info").textContent = [d.station, when && "measured " + when, pol, d.stale ? "(older value)" : ""].filter(Boolean).join(" · ");
+  $("aq-disclaimer").textContent = d.disclaimer || "";
 }
 
 // ---- second screen: Map (#46) ----
@@ -737,21 +785,142 @@ async function initMap() {
   requestAnimationFrame(() => stationMap.invalidateSize());
 }
 
+// ---- Operations: login + controls (cookie session, same origin) ----
+let opsSettings = null, opsTimer = null;
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method, credentials:"same-origin", cache:"no-store",
+    headers: body ? { "Content-Type":"application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined
+  });
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    const err = new Error("HTTP " + res.status);
+    err.status = res.status; err.detail = data && data.detail;
+    throw err;
+  }
+  return data;
+}
+const errText = e => Array.isArray(e.detail) ? e.detail.map(d => d.msg).join("; ")
+                    : (typeof e.detail === "string" ? e.detail : e.message);
+function say(id, text, kind) { const el = $(id); el.textContent = text || ""; el.className = "msg" + (kind ? " " + kind : ""); }
+
+function showOps(loggedIn) {
+  $("ops-login").hidden = loggedIn;
+  $("ops-panel").hidden = !loggedIn;
+}
+
+async function openOps() {
+  try {
+    const s = await api("GET", "/session");
+    showOps(s.logged_in);
+    if (s.logged_in) await loadOps();
+  } catch (e) { showOps(false); say("login-msg", "Cannot reach the station API.", "err"); }
+  clearInterval(opsTimer);
+  opsTimer = setInterval(() => { if (!$("ops-panel").hidden) loadPi(); }, 30000);
+}
+
+async function loadOps() {
+  try {
+    const [s, actions] = await Promise.all([api("GET", "/settings"), api("GET", "/operator-actions?limit=10")]);
+    opsSettings = s;
+    $("set-cooldown").value = s.cooldown_s;
+    $("set-cap").value = s.daily_cap;
+    $("set-ppp").value = s.presses_per_plant;
+    $("set-ppp-note").textContent = s.presses_per_plant_active !== s.presses_per_plant
+      ? `The round in progress still needs ${s.presses_per_plant_active}; the new value applies from the next plant.` : "";
+    const ul = $("actions-log"); ul.innerHTML = "";
+    if (!actions.length) ul.innerHTML = "<li>No actions yet.</li>";
+    for (const a of actions) {
+      const li = document.createElement("li");
+      li.textContent = `${new Date(a.timestamp).toLocaleString()} · ${a.action === "locker_unlock" ? "Locker opened" : "Settings changed"} · ${a.detail}`;
+      ul.appendChild(li);
+    }
+  } catch (e) {
+    if (e.status === 401) { showOps(false); say("login-msg", "Session ended. Please log in again.", "err"); return; }
+    say("settings-msg", "Could not load settings: " + errText(e), "err");
+  }
+  loadPi();
+}
+
+async function loadPi() {
+  const box = $("pi-box");
+  try {
+    const p = await api("GET", "/pi-status");
+    if (p.timestamp == null) { box.textContent = "No Pi health data yet."; return; }
+    const age = Date.now() - new Date(p.timestamp).getTime();
+    const old = age > 15 * 60 * 1000;          // the Pi script reports every 5 min
+    const pill = (txt, kind) => `<span class="pill ${kind || ""}">${txt}</span>`;
+    const temp = p.cpu_temp_c, disk = p.disk_used_pct;
+    box.innerHTML = `<dl class="kv">
+      <dt>CPU temperature</dt><dd>${pill(temp.toFixed(1) + " °C", temp >= 80 ? "bad" : temp >= 70 ? "warn" : "")}</dd>
+      <dt>CPU load (1 min)</dt><dd>${p.cpu_load_1m.toFixed(2)}</dd>
+      <dt>SD card used</dt><dd>${pill(disk.toFixed(1) + " %", disk >= 90 ? "bad" : disk >= 80 ? "warn" : "")}</dd>
+      <dt>Last report</dt><dd>${new Date(p.timestamp).toLocaleTimeString()} ${old ? pill("old data", "warn") : ""}</dd></dl>`;
+  } catch (e) { box.textContent = "Cannot read the Pi status: " + errText(e); }
+}
+
+$("login-form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  say("login-msg", "");
+  try {
+    await api("POST", "/login", { username: $("login-user").value, password: $("login-pass").value });
+    $("login-pass").value = "";
+    showOps(true); loadOps();
+  } catch (e) { say("login-msg", e.status === 401 ? "Wrong username or password." : errText(e), "err"); }
+});
+
+$("logout-btn").addEventListener("click", async () => {
+  try { await api("POST", "/logout"); } catch (e) {}
+  opsSettings = null; showOps(false); say("login-msg", "");
+});
+
+$("settings-form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const v = { cooldown_s: parseInt($("set-cooldown").value, 10), daily_cap: parseInt($("set-cap").value, 10), presses_per_plant: parseInt($("set-ppp").value, 10) };
+  if (Object.values(v).some(n => !Number.isInteger(n) || n < 1) || v.presses_per_plant > 10) {
+    say("settings-msg", "Use whole numbers ≥ 1 (presses per plant: 1 to 10).", "err"); return;
+  }
+  const body = {};
+  for (const k in v) if (!opsSettings || v[k] !== opsSettings[k]) body[k] = v[k];
+  if (!Object.keys(body).length) { say("settings-msg", "Nothing changed."); return; }
+  try {
+    await api("PUT", "/settings", body);
+    say("settings-msg", "Saved.", "ok");
+    loadOps(); loadDashboard(currentRange, false);
+  } catch (e) {
+    if (e.status === 401) { showOps(false); say("login-msg", "Session ended. Please log in again.", "err"); }
+    else say("settings-msg", errText(e), "err");
+  }
+});
+
+$("unlock-btn").addEventListener("click", async () => {
+  if (!confirm("Open the plant locker now?")) return;
+  const btn = $("unlock-btn"); btn.disabled = true; say("unlock-msg", "");
+  try {
+    await api("POST", "/locker/unlock");
+    say("unlock-msg", "Unlock sent. The locker locks again by itself.", "ok");
+    loadOps();
+  } catch (e) {
+    if (e.status === 401) { showOps(false); say("login-msg", "Session ended. Please log in again.", "err"); }
+    else say("unlock-msg", e.status === 503 ? "The station is not reachable (MQTT broker down): nothing was opened." : errText(e), "err");
+  } finally { btn.disabled = false; }
+});
+
 function switchView(view) {
-  const isMap = view === "map";
-  $("view-dashboard").hidden = isMap;
-  $("view-map").hidden = !isMap;
-  $("range-controls").style.display = isMap ? "none" : "flex";
+  for (const v of ["dashboard", "map", "ops"]) $("view-" + v).hidden = v !== view;
+  $("range-controls").style.display = view === "dashboard" ? "flex" : "none";
   document.querySelectorAll(".tabs button").forEach(btn => {
     btn.setAttribute("aria-pressed", String(btn.dataset.view === view));
   });
-  if (isMap) {
-    initMap();
-  } else {
-    requestAnimationFrame(() => {
-      [...Object.values(gaugeCharts), ...Object.values(condCharts), ...Object.values(cmpCharts), pressesChart, hoursChart, passChart].forEach(c => c.resize());
-    });
-  }
+  if (view !== "ops") clearInterval(opsTimer);
+  if (view === "map") initMap();
+  else if (view === "ops") openOps();
+  else requestAnimationFrame(() => {
+    [...Object.values(gaugeCharts), ...Object.values(condCharts), ...Object.values(cmpCharts), pressesChart, hoursChart, passChart].forEach(c => c.resize());
+  });
 }
 
 document.querySelectorAll(".tabs button").forEach(btn => btn.addEventListener("click", () => {
