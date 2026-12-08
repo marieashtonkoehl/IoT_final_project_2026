@@ -41,6 +41,30 @@ def _get_str(name: str, default: str) -> str:
     return os.getenv(name, "").strip() or default
 
 
+def _get_float(name: str, default: float) -> float:
+    """Read a decimal number from the environment, or use the default if empty."""
+    value = os.getenv(name, "").strip()
+    if value == "":
+        return default
+    return float(value)
+
+
+def _get_bool(name: str, default: bool) -> bool:
+    """Read true / false from the environment, or use the default if empty.
+
+    true, 1, yes, on = True; false, 0, no, off = False (any case).
+    Anything else is a typo in .env: an error at start, not a silent guess.
+    """
+    value = os.getenv(name, "").strip().lower()
+    if value == "":
+        return default
+    if value in ("true", "1", "yes", "on"):
+        return True
+    if value in ("false", "0", "no", "off"):
+        return False
+    raise ValueError(f"{name}={value!r} in .env: use true or false")
+
+
 @dataclass(frozen=True)
 class Settings:
     """All settings the back end needs, in one object."""
@@ -82,6 +106,13 @@ class Settings:
     # Soil moisture (%) below which the web page asks to water the plants (#43)
     soil_dry_pct: int = 20
 
+    # Outdoor weather from Open-Meteo (#36), see app/weather.py.
+    # Default: the station position from frontend/data/stations.geojson.
+    weather_lat: float = 43.2710
+    weather_lon: float = -2.9455
+    weather_refresh_seconds: int = 900  # Open-Meteo updates "current" every 15 min
+    weather_enabled: bool = True  # False = no thread, no requests (offline work, tests)
+
     # Official outdoor air quality from Open Data Euskadi (#47), see app/air_quality.py
     official_aq_url: str = "https://api.euskadi.eus/air-quality"
     official_aq_station: str = "60"  # MAZARREDO, Bilbao (next to the Guggenheim)
@@ -118,6 +149,12 @@ def load_settings() -> Settings:
         broker_host=_get_str("BROKER_HOST", "localhost"),
         broker_port=_get_int("BROKER_PORT", 1883),
         soil_dry_pct=_get_int("SOIL_DRY_PCT", 20),
+        weather_lat=_get_float("WEATHER_LAT", 43.2710),
+        weather_lon=_get_float("WEATHER_LON", -2.9455),
+        # At least 60 s: Open-Meteo is free, so don't ask it in a tight loop
+        # (and 0 would never wait at all).
+        weather_refresh_seconds=max(60, _get_int("WEATHER_REFRESH_SECONDS", 900)),
+        weather_enabled=_get_bool("WEATHER_ENABLED", True),
         official_aq_url=_get_str("OFFICIAL_AQ_URL", "https://api.euskadi.eus/air-quality"),
         official_aq_station=_get_str("OFFICIAL_AQ_STATION", "60"),
         aq_cache_seconds=_get_int("AQ_CACHE_SECONDS", 1800),
