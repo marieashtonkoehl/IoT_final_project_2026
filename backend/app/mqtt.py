@@ -116,6 +116,10 @@ def on_connect(client, userdata, flags, reason_code, properties) -> None:
         log.warning("MQTT: broker refused the connection: %s", reason_code)
         return
     log.info("MQTT: connected, subscribing to status and pi_health")
+    # Forget the old status: while we were away, LED commands were skipped
+    # (broker not connected), so the retained status that arrives now must
+    # count as "no status yet" and send the LED level again (#112).
+    forget_station_status()
     client.subscribe([(topic("status"), 0), (topic("pi_health"), 0)])
 
 
@@ -206,18 +210,35 @@ def _handle_status(payload: bytes) -> None:
 
     # The message that ARRIVED last wins, even if its timestamp is older.
     with _status_lock:
-        last_locker = _status["locker"] if _status is not None else None
+        previous = _status
+        last_locker = previous["locker"] if previous is not None else None
         _status = {
             "online": status.online,
             "locker": status.locker if status.locker is not None else last_locker,
             "timestamp": status.timestamp if status.timestamp is not None else received,
         }
         locker = _status["locker"]
+        # When to send the LED level again (#112). Commands are not retained,
+        # so a device script that (re)connects does not know the level.
+        # The device says "online: true" when it starts, when it reconnects
+        # to the broker, and after every latch change (#41). Resend if:
+        # - no status yet (back end just started or reconnected, this is the
+        #   retained message), or the station was offline before, or
+        # - the locker did NOT change: the device says "I'm (back) online".
+        #   A repeated identical status still resends: after a short network
+        #   drop the broker may not have sent the last will (keepalive 30 s),
+        #   so we never saw "online: false", but cmd/led sent during the drop
+        #   are lost.
+        # No resend if the station was online and only the locker changed:
+        # that is just the latch opening or locking again.
+        resend = status.online and (
+            previous is None
+            or not previous["online"]
+            or locker == previous["locker"]
+        )
     log.info("MQTT: station status online=%s locker=%s", status.online, locker)
 
-    if status.online:
-        # Device script just started or reconnected. Commands are not
-        # retained, so it does not know the level: send it again.
+    if resend:
         resend_led()
 
 
@@ -255,7 +276,7 @@ def get_station_status() -> dict:
 
 
 def forget_station_status() -> None:
-    """Back to "no status received yet" (used by the tests)."""
+    """Back to "no status received yet" (on every connect, and in the tests)."""
     global _status
     with _status_lock:
         _status = None

@@ -240,6 +240,67 @@ def test_online_false_sends_nothing(broker):
     assert broker.published == []
 
 
+# When the LED level is sent again (#112)
+
+ONLINE_LOCKED = {**STATUS, "locker": "locked"}
+ONLINE_OPEN = {**STATUS, "locker": "open"}
+
+
+def led_count(broker) -> int:
+    return len([c for c in broker.commands() if c[0] == "led"])
+
+
+def test_first_online_status_sends_led_once(broker):
+    send(STATUS_TOPIC, ONLINE_LOCKED)
+    assert led_count(broker) == 1
+
+
+def test_latch_open_and_lock_again_sends_no_extra_led(broker):
+    send(STATUS_TOPIC, ONLINE_LOCKED)  # device script started
+    send(STATUS_TOPIC, ONLINE_OPEN)    # unlock: latch opens
+    send(STATUS_TOPIC, ONLINE_LOCKED)  # 60 s later: locked again
+    assert led_count(broker) == 1
+
+
+def test_same_online_status_again_sends_led_again(broker):
+    # Device reconnected after a short network drop: no last will in between,
+    # locker unchanged, and cmd/led sent during the drop were lost.
+    send(STATUS_TOPIC, ONLINE_LOCKED)
+    send(STATUS_TOPIC, ONLINE_LOCKED)
+    assert led_count(broker) == 2
+
+
+def test_online_after_last_will_sends_led_again(broker):
+    send(STATUS_TOPIC, ONLINE_LOCKED)
+    send(STATUS_TOPIC, LAST_WILL)      # offline, locker kept as "locked"
+    send(STATUS_TOPIC, ONLINE_LOCKED)
+    assert led_count(broker) == 2
+
+
+def test_online_after_last_will_with_other_locker_sends_led_again(broker):
+    send(STATUS_TOPIC, ONLINE_OPEN)
+    send(STATUS_TOPIC, LAST_WILL)      # crash while open
+    send(STATUS_TOPIC, ONLINE_LOCKED)  # restart always locks first
+    assert led_count(broker) == 2
+
+
+def test_online_after_forgotten_status_sends_led_again(broker):
+    send(STATUS_TOPIC, ONLINE_LOCKED)
+    send(STATUS_TOPIC, ONLINE_OPEN)    # latch change: no resend
+    mqtt.forget_station_status()       # back end restarted
+    send(STATUS_TOPIC, ONLINE_LOCKED)  # retained message, locker changed meanwhile
+    assert led_count(broker) == 2
+
+
+def test_back_end_reconnect_resends_on_retained_status(broker):
+    send(STATUS_TOPIC, ONLINE_OPEN)
+    # Back end lost the broker; meanwhile the latch locked again. After the
+    # reconnect, the retained status (locker changed) must still resend.
+    mqtt.on_connect(SubscribeRecorder(), None, None, FakeReasonCode(False), None)
+    send(STATUS_TOPIC, ONLINE_LOCKED)
+    assert led_count(broker) == 2
+
+
 def test_led_resend_when_database_is_down_is_skipped(broker, caplog):
     storage.use_store(
         storage.InfluxStore(
