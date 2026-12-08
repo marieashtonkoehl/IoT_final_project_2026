@@ -62,6 +62,7 @@ from smbus2 import SMBus
 import sensors
 from locker import Locker
 from offline_buffer import OfflineBuffer
+from sgp30_baseline import SaveSchedule, load_baseline, save_baseline
 
 # Settings (.env)
 
@@ -106,6 +107,10 @@ OFFLINE_BUFFER_FILE = REPO_ROOT / (os.getenv("OFFLINE_BUFFER_FILE", "").strip()
 
 # Locker (#41): seconds the latch stays open after an unlock command
 LATCH_RELOCK_SECONDS = env_int("LATCH_RELOCK_SECONDS", 60)
+# SGP30 baseline (#86): minutes of running before the FIRST save when the sensor
+# learned from zero. Empty = 720 (12 h, Sensirion). Shorter (e.g. 60) saves a
+# less settled baseline earlier; the sensor keeps correcting it afterwards.
+SGP30_FIRST_SAVE_MINUTES = env_int("SGP30_FIRST_SAVE_MINUTES", 720)
 # Night mode (#57): below this light value (light_pct, %) it is night. LEDs off,
 # presses ignored. Empty = 10 (same "dark" limit as backend/app/conditions.py).
 # 0 = night mode off (e.g. for a demo in a dark room).
@@ -117,6 +122,8 @@ PRESS_GROUPS = {"temp_humidity", "light", "pressure", "soil_moisture", "sgp30"}
 # Fixed values (not in .env)
 SGP30_READ_EVERY = 1.0   # seconds; the SGP30 needs this for its baseline
 SGP30_WARMUP = 15        # seconds after start whose values are ignored
+SGP30_HUMIDITY_EVERY = 60  # s: absolute humidity from the BME280 to the SGP30 (#86)
+SGP30_BASELINE_FILE = REPO_ROOT / "data" / "sgp30_baseline.json"   # #86
 MOTION_WINDOW = 600      # seconds for motion_count_10min
 US_MEASURE_EVERY = 0.06  # seconds; the ultrasonic sensor needs ~60 ms between measurements
 US_SETUP_READINGS = 50   # measurements (~3 s) for the "free distance" log line at start
@@ -239,6 +246,12 @@ class Hardware:
 class Sgp30Reader:
     """Reads the SGP30 every 1 s and keeps the latest value.
 
+    #86: after every IAQ_INIT a saved baseline is given back to the sensor
+    (sgp30_baseline.py). The learned baseline is saved in SGP30_BASELINE_FILE
+    (after 12 h of running when it learned from zero, after 1 h when a saved
+    one was restored, then every hour). Every SGP30_HUMIDITY_EVERY s the
+    absolute humidity from the BME280 is sent for the humidity compensation.
+
     If the SGP30 does not answer at start, the thread does not start and
     tvoc_ppb / eco2_ppm are sent as null.
     """
@@ -248,6 +261,9 @@ class Sgp30Reader:
         self._lock = threading.Lock()
         self._latest = (None, None)        # (tvoc_ppb, eco2_ppm)
         self.available = False             # True once the SGP30 thread runs
+        self._schedule = None              # when to save the baseline next (#86)
+        self._next_humidity = 0.0          # when to send the humidity next (#86)
+        self._humidity_ok = None           # last result, only to log changes
 
     def start(self):
         if self.hw.bus is None:
@@ -255,17 +271,70 @@ class Sgp30Reader:
             return
         try:
             with self.hw.i2c_lock:
-                sensors.init_sgp30(self.hw.bus)
+                self._init_sensor()
         except Exception as err:   # missing, unplugged...
             log.warning("  FAIL  SGP30 (0x58): %s. tvoc_ppb / eco2_ppm are sent as null.", err)
             return
         log.info("  OK    SGP30 (0x58), warm-up %d s", SGP30_WARMUP)
+        if self.hw.bme is None:
+            log.warning("SGP30 humidity compensation off: no BME280.")
         self.available = True
         threading.Thread(target=self._run, args=(sensors.read_sgp30,), daemon=True).start()
 
     def latest(self):
         with self._lock:
             return self._latest
+
+    def _init_sensor(self):
+        """IAQ_INIT, then give back the saved baseline (#86). Caller holds i2c_lock."""
+        sensors.init_sgp30(self.hw.bus)
+        restored = False
+        saved = load_baseline(SGP30_BASELINE_FILE)
+        if saved:
+            try:
+                sensors.set_sgp30_baseline(self.hw.bus, *saved)
+                restored = True
+                log.info("SGP30 baseline restored (eCO2 0x%04X, TVOC 0x%04X), next save in 1 h.",
+                         *saved)
+            except (OSError, ValueError) as err:
+                log.warning("SGP30 baseline could not be restored (%s).", err)
+        if not restored:
+            log.info("SGP30: no saved baseline (or older than 7 days), learning from zero. "
+                     "First save after %d min of running.", SGP30_FIRST_SAVE_MINUTES)
+        now = time.monotonic()
+        self._schedule = SaveSchedule(restored, now, first_save=SGP30_FIRST_SAVE_MINUTES * 60)
+        self._next_humidity = now          # send the humidity right away
+
+    def _send_humidity(self):
+        """Absolute humidity from the BME280 to the SGP30 (#86). Caller holds i2c_lock.
+        An error here never stops the SGP30 readings."""
+        if self.hw.bme is None:
+            return
+        try:
+            temp, _, humidity = self.hw.bme.read()
+            if humidity is None:
+                raise ValueError("the sensor has no humidity (BMP280)")
+            abs_humidity = sensors.absolute_humidity(temp, humidity)
+            sensors.set_sgp30_humidity(self.hw.bus, abs_humidity)
+            if self._humidity_ok is not True:
+                log.info("SGP30 humidity compensation on (%.1f g/m3).", abs_humidity)
+                self._humidity_ok = True
+        except Exception as err:
+            if self._humidity_ok is not False:
+                log.warning("SGP30 humidity compensation not working (%s), trying again "
+                            "every %d s.", err, SGP30_HUMIDITY_EVERY)
+                self._humidity_ok = False
+
+    def _save_baseline(self, now):
+        """Read the learned baseline and save it in the file (#86). Caller holds i2c_lock."""
+        try:
+            eco2_base, tvoc_base = sensors.get_sgp30_baseline(self.hw.bus)
+            save_baseline(SGP30_BASELINE_FILE, eco2_base, tvoc_base)
+            self._schedule.saved(now)
+            log.info("SGP30 baseline saved (eCO2 0x%04X, TVOC 0x%04X).", eco2_base, tvoc_base)
+        except Exception as err:
+            self._schedule.next_save = now + 60
+            log.warning("SGP30 baseline not saved (%s), trying again in 1 min.", err)
 
     def _run(self, read_fn):
         started = time.monotonic()
@@ -277,10 +346,17 @@ class Sgp30Reader:
                     if needs_init:
                         # After a power loss the SGP30 needs IAQ_INIT again
                         # (Sensirion: init after every power-up), then warm-up again.
-                        sensors.init_sgp30(self.hw.bus)
+                        # It also forgot its baseline: restore it again (#86).
+                        self._init_sensor()
                         started = time.monotonic()
                         needs_init = False
                     tvoc, eco2 = read_fn(self.hw.bus)
+                    now = time.monotonic()
+                    if now >= self._next_humidity:
+                        self._next_humidity = now + SGP30_HUMIDITY_EVERY
+                        self._send_humidity()
+                    if self._schedule.due(now):
+                        self._save_baseline(now)
                 sensor_ok("SGP30")
                 if time.monotonic() - started >= SGP30_WARMUP:
                     with self._lock:
