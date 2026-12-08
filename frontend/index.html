@@ -381,7 +381,7 @@ function renderHours(list) {
   });
 }
 
-// #45: presses vs temperature / humidity / TVOC / eCO2 (one dot per hour)
+// #45: presses vs temperature / humidity / TVOC / eCO2 (one dot per day)
 function renderCompare(hourly) {
   for (const key of COMPARE_KEYS) {
     const s = SENSORS.find(x => x.key === key);
