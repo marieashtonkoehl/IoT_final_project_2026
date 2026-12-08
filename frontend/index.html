@@ -114,6 +114,23 @@
   .legend { background:#fff; color:#1e2a1f; padding:8px 10px; border-radius:8px; font:13px system-ui,sans-serif; line-height:1.6; box-shadow:0 1px 6px rgba(0,0,0,.15); }
   .legend i { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:6px; vertical-align:middle; }
 
+  .ops-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px; margin-bottom:14px; }
+  .field { display:flex; flex-direction:column; gap:4px; margin:0 0 12px; }
+  .field label { font-size:.85rem; color:var(--muted); font-weight:600; }
+  .field input { font:inherit; padding:9px 12px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--ink); }
+  .field small { color:var(--muted); }
+  .btn { font:inherit; font-weight:600; padding:9px 18px; border-radius:999px; cursor:pointer; border:1px solid var(--ink); background:var(--ink); color:var(--bg); }
+  .btn.secondary { background:var(--panel); color:var(--ink); border-color:var(--line); }
+  .btn.green { background:var(--meadow); border-color:var(--meadow); color:#fff; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  .msg { margin:10px 0 0; font-size:.9rem; min-height:1.2em; }
+  .msg.ok { color:var(--good); } .msg.err { color:var(--poor); }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:6px 14px; margin:0; }
+  .kv dt { color:var(--muted); } .kv dd { margin:0; font-weight:600; }
+  .log { list-style:none; margin:0; padding:0; font-size:.88rem; }
+  .log li { padding:6px 0; border-bottom:1px solid var(--line); }
+  #lvl-outdoor .why + .why { margin-top:4px; font-size:.78rem; }
+
   footer { text-align:center; color:var(--muted); font-size:.85rem; margin-top:36px; }
 </style>
 </head>
@@ -125,6 +142,7 @@
       <nav class="tabs" role="tablist" aria-label="Page views">
         <button id="tab-dashboard" data-view="dashboard" aria-pressed="true">Dashboard</button>
         <button id="tab-map" data-view="map" aria-pressed="false">Map</button>
+        <button id="tab-ops" data-view="ops" aria-pressed="false">Operations</button>
       </nav>
     </div>
     <div class="range" id="range-controls" role="group" aria-label="Time range">
@@ -153,6 +171,7 @@
       <div class="levels">
         <div class="level" id="lvl-pollinators"><span class="icon" aria-hidden="true"></span><div><div class="name">Good for pollinators?</div><div class="value">–</div><div class="why"></div></div></div>
         <div class="level" id="lvl-air"><span class="icon" aria-hidden="true"></span><div><div class="name">Air quality</div><div class="value">–</div><div class="why"></div></div></div>
+        <div class="level" id="lvl-outdoor"><span class="icon" aria-hidden="true"></span><div><div class="name">Outdoor air quality</div><div class="value">–</div><div class="why" id="aq-info"></div><div class="why" id="aq-disclaimer"></div></div></div>
         <div class="level fair water" id="lvl-water" role="status" hidden><span class="icon" aria-hidden="true">💧</span><div><div class="name">Soil moisture</div><div class="value">Please water the plants</div><div class="why">The soil at the station is dry.</div></div></div>
       </div>
     </div>
@@ -218,11 +237,59 @@
     </div>
   </div>
 
+  <!-- SCREEN 3: OPERATIONS (login required) -->
+  <div id="view-ops" hidden>
+    <div class="map-header"><h1>Operations</h1><span id="ops-hint" role="status"></span></div>
+
+    <section id="ops-login" class="card wide" style="max-width:420px">
+      <h2>Operator login</h2>
+      <form id="login-form" autocomplete="on">
+        <div class="field"><label for="login-user">Username</label><input id="login-user" name="username" autocomplete="username" required></div>
+        <div class="field"><label for="login-pass">Password</label><input id="login-pass" name="password" type="password" autocomplete="current-password" required></div>
+        <button class="btn" type="submit">Log in</button>
+        <p class="msg" id="login-msg" role="alert"></p>
+      </form>
+    </section>
+
+    <div id="ops-panel" hidden>
+      <div class="ops-grid">
+        <section class="card wide">
+          <h2>Press rules</h2>
+          <form id="settings-form">
+            <div class="field"><label for="set-cooldown">Cooldown between presses (seconds)</label><input id="set-cooldown" type="number" min="1" step="1" required></div>
+            <div class="field"><label for="set-cap">Daily press limit</label><input id="set-cap" type="number" min="1" step="1" required></div>
+            <div class="field"><label for="set-ppp">Presses needed for one plant (1–10)</label><input id="set-ppp" type="number" min="1" max="10" step="1" required><small id="set-ppp-note"></small></div>
+            <button class="btn" type="submit">Save changes</button>
+            <p class="msg" id="settings-msg" role="status"></p>
+          </form>
+        </section>
+
+        <section class="card wide">
+          <h2>Plant locker</h2>
+          <p class="note" style="margin-top:0">Opens the cupboard now. It locks again by itself. The press progress does not change.</p>
+          <button class="btn green" id="unlock-btn" type="button">Open locker</button>
+          <p class="msg" id="unlock-msg" role="status"></p>
+        </section>
+
+        <section class="card wide">
+          <h2>Raspberry Pi health</h2>
+          <div id="pi-box">–</div>
+        </section>
+
+        <section class="card wide">
+          <h2>Latest operator actions</h2>
+          <ul class="log" id="actions-log"><li>–</li></ul>
+        </section>
+      </div>
+      <button class="btn secondary" id="logout-btn" type="button">Log out</button>
+    </div>
+  </div>
+
   <footer>Deusto ADIoT 2026/27 · a sighting becomes a plant</footer>
 </div>
 
 <script>
-const API_URL = "/api/dashboard", CONDITIONS_URL = "/conditions", STATUS_URL = "/status", LOGIN_URL = "/login";
+const API_URL = "/api/dashboard", CONDITIONS_URL = "/conditions", STATUS_URL = "/status";
 const REPORT_URL = "/report";   // #44: by_hour, daily (presses, passers-by, sensor averages), plants
 let TARGET = 10;                          // sightings per plant (= number of LEDs)
 const GAUGE_REFRESH_MS = 10000, STALE_AFTER_MS = 120000;
@@ -556,7 +623,7 @@ async function loadDashboard(range, onlyGauges) {
     }
     setBanner(""); setSource(`Live · ${range}`);
   } catch (err) {
-    if (err.auth) setBanner(`Login required. <a href="${LOGIN_URL}">Log in</a> and come back.`);
+    if (err.auth) setBanner(`Login required: open the <b>Operations</b> tab to log in.`);
     else setBanner(`Cannot reach the station API (${err.message}). The values below may be out of date.`);
     setSource("API unavailable", "bad");
   }
@@ -583,6 +650,38 @@ async function loadDashboard(range, onlyGauges) {
     renderLevel("lvl-air", "air", null);
     showWater(null);
   }
+}
+
+// ---- official outdoor air quality (public, GET /air-quality) ----
+function aqClass(level) {
+  const s = String(level || "").toLowerCase().trim();
+  if (/^(muy )?buen[oa]$/.test(s)) return "good";
+  if (/^(mejorable|regular|admisible)$/.test(s)) return "fair";
+  if (/^(muy |extremadamente )?(mal[oa]|desfavorable)$/.test(s)) return "poor";
+  return "";
+}
+
+async function loadAir() {
+  const box = $("lvl-outdoor");
+  let d;
+  try {
+    d = DEMO ? { available:true, station:"MAZARREDO", level:"Buena", measured_at:new Date().toISOString(), pollutants:{ NO2:26, PM10:11 }, stale:false, disclaimer:"Official outdoor data (demo)." }
+             : await getJson("/air-quality");
+  } catch (e) { d = { available:false }; }
+  const cls = d.available ? aqClass(d.level) : "";
+  box.className = "level" + (cls ? " " + cls : "");
+  box.querySelector(".value").textContent = d.available ? (d.level || "Unknown") : "Not available";
+  if (!d.available) {
+    $("aq-info").textContent = "The official air quality data cannot be reached right now.";
+    $("aq-disclaimer").textContent = d.disclaimer || "";
+    return;
+  }
+  const t = d.measured_at ? new Date(d.measured_at) : null;
+  const when = t && !isNaN(t) ? t.toLocaleString([], { weekday:"short", hour:"2-digit", minute:"2-digit" }) : (d.measured_at || "");
+  const KEY_POLLUTANTS = ["NO2", "PM10", "PM2,5", "O3"];
+  const pol = KEY_POLLUTANTS.filter(k => k in (d.pollutants || {})).map(k => `${k} ${d.pollutants[k]} µg/m³`).join(" · ");
+  $("aq-info").textContent = [d.station, when && "measured " + when, pol, d.stale ? "(older value)" : ""].filter(Boolean).join(" · ");
+  $("aq-disclaimer").textContent = d.disclaimer || "";
 }
 
 // ---- second screen: Map (#46) ----
@@ -688,21 +787,197 @@ async function initMap() {
   requestAnimationFrame(() => stationMap.invalidateSize());
 }
 
+// ---- Operations: login + controls (cookie session, same origin) ----
+let opsSettings = null, opsTimer = null;
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method, credentials:"same-origin", cache:"no-store",
+    headers: body ? { "Content-Type":"application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined
+  });
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    const err = new Error("HTTP " + res.status);
+    err.status = res.status; err.detail = data && data.detail;
+    throw err;
+  }
+  return data;
+}
+const errText = e => Array.isArray(e.detail) ? e.detail.map(d => d.msg).join("; ")
+                    : (typeof e.detail === "string" ? e.detail : e.message);
+function say(id, text, kind) { const el = $(id); el.textContent = text || ""; el.className = "msg" + (kind ? " " + kind : ""); }
+
+function showOps(loggedIn) {
+  $("ops-login").hidden = loggedIn;
+  $("ops-panel").hidden = !loggedIn;
+}
+
+async function openOps() {
+  try {
+    const s = await api("GET", "/session");
+    showOps(s.logged_in);
+    if (s.logged_in) await loadOps();
+  } catch (e) { showOps(false); say("login-msg", "Cannot reach the station API.", "err"); }
+  clearInterval(opsTimer);
+  opsTimer = setInterval(() => { if (!$("ops-panel").hidden) loadPi(); }, 30000);
+}
+
+async function loadOps() {
+  try {
+    const s = await api("GET", "/settings");
+    opsSettings = s;
+    $("set-cooldown").value = s.cooldown_s;
+    $("set-cap").value = s.daily_cap;
+    $("set-ppp").value = s.presses_per_plant;
+    $("set-ppp-note").textContent = s.presses_per_plant_active !== s.presses_per_plant
+      ? `The round in progress still needs ${s.presses_per_plant_active}; the new value applies from the next plant.` : "";
+  } catch (e) {
+    if (e.status === 401) { showOps(false); say("login-msg", "Session ended. Please log in again.", "err"); return; }
+    say("settings-msg", "Could not load settings: " + errText(e), "err");
+  }
+  loadActions();
+  loadPi();
+}
+
+async function loadActions() {
+  const ul = $("actions-log");
+  try {
+    const actions = await api("GET", "/operator-actions?limit=10");
+    ul.innerHTML = "";
+    if (!actions.length) ul.innerHTML = "<li>No actions yet.</li>";
+    for (const a of actions) {
+      const li = document.createElement("li");
+      li.textContent = `${new Date(a.timestamp).toLocaleString()} · ${a.action === "locker_unlock" ? "Locker opened" : "Settings changed"} · ${a.detail}`;
+      ul.appendChild(li);
+    }
+  } catch (e) {
+    if (e.status === 401) { showOps(false); say("login-msg", "Session ended. Please log in again.", "err"); return; }
+    ul.innerHTML = ""; ul.appendChild(Object.assign(document.createElement("li"), { textContent: "Could not load actions: " + errText(e) }));
+  }
+}
+
+const PI_LIMITS = {
+  tempWarn: 70, tempBad: 80,                    // °C
+  diskWarn: 80, diskBad: 90,                    // % SD card used
+  loadWarn: 2,  loadBad: 4,                     // 1-min load (4 cores)
+  staleWarn: 10 * 60e3, staleBad: 20 * 60e3     // ms without a health report
+};
+
+// lvl: 1 = check soon, 2 = needs attention
+function assessDevice(pi, st, cond) {
+  const items = [], add = (lvl, text) => items.push({ lvl, text });
+  const L = PI_LIMITS;
+  if (!pi || pi.timestamp == null) {
+    add(1, "No health report from the Pi stored yet: check that the Pi status script (cron) is running.");
+  } else {
+    const age = Date.now() - new Date(pi.timestamp).getTime(), min = Math.round(age / 60e3);
+    if (age >= L.staleBad) add(2, `No health report for ${min} min: check power and Wi-Fi of the Pi.`);
+    else if (age >= L.staleWarn) add(1, `Last health report was ${min} min ago.`);
+    if (pi.cpu_temp_c >= L.tempBad) add(2, `CPU is very hot (${pi.cpu_temp_c.toFixed(0)} °C): check shade and ventilation of the enclosure.`);
+    else if (pi.cpu_temp_c >= L.tempWarn) add(1, `CPU is warm (${pi.cpu_temp_c.toFixed(0)} °C): keep an eye on it.`);
+    if (pi.disk_used_pct >= L.diskBad) add(2, `SD card ${pi.disk_used_pct.toFixed(0)} % full: free space (old logs) soon.`);
+    else if (pi.disk_used_pct >= L.diskWarn) add(1, `SD card ${pi.disk_used_pct.toFixed(0)} % full.`);
+    if (pi.cpu_load_1m >= L.loadBad) add(2, `Pi is overloaded (load ${pi.cpu_load_1m.toFixed(1)}): a program may be stuck.`);
+    else if (pi.cpu_load_1m >= L.loadWarn) add(1, `Pi is busy (load ${pi.cpu_load_1m.toFixed(1)}).`);
+  }
+  if (st && st.online === false) add(2, "The station script on the Pi is offline: presses may not be counted.");
+  if (cond && cond.soil_dry === true) add(1, "The soil at the station is dry: water the plants.");
+  const level = items.reduce((m, i) => Math.max(m, i.lvl), 0);
+  items.sort((a, b) => b.lvl - a.lvl);
+  return { level, items };
+}
+
+const num = (v, d) => v == null ? "–" : Number(v).toFixed(d);
+
+async function loadPi() {
+  const box = $("pi-box");
+  try {
+    const [pi, st, cond] = await Promise.all([
+      api("GET", "/pi-status"),
+      api("GET", "/status").catch(() => null),
+      api("GET", "/conditions").catch(() => null)
+    ]);
+    const a = assessDevice(pi, st, cond), L = PI_LIMITS;
+    const pill = (txt, kind) => `<span class="pill ${kind || ""}">${txt}</span>`;
+    const tone = (v, warn, bad) => v == null ? "" : v >= bad ? "bad" : v >= warn ? "warn" : "";
+    let html = `<p style="margin:0 0 10px">${pill(["Device OK", "Check soon", "Needs attention"][a.level], ["", "warn", "bad"][a.level])}</p>`;
+    html += a.items.length
+      ? `<ul class="log">${a.items.map(i => `<li>${i.lvl === 2 ? "🔴" : "🟡"} ${i.text}</li>`).join("")}</ul>`
+      : `<p class="note" style="margin:0">Nothing to do right now.</p>`;
+    if (pi.timestamp != null) {
+      html += `<dl class="kv" style="margin-top:12px">
+        <dt>CPU temperature</dt><dd>${pill(num(pi.cpu_temp_c, 1) + " °C", tone(pi.cpu_temp_c, L.tempWarn, L.tempBad))}</dd>
+        <dt>CPU load (1 min)</dt><dd>${pill(num(pi.cpu_load_1m, 2), tone(pi.cpu_load_1m, L.loadWarn, L.loadBad))}</dd>
+        <dt>SD card used</dt><dd>${pill(num(pi.disk_used_pct, 1) + " %", tone(pi.disk_used_pct, L.diskWarn, L.diskBad))}</dd>
+        <dt>Station script</dt><dd>${st && st.online != null ? (st.online ? "online" : "offline") : "unknown"}</dd>
+        <dt>Locker</dt><dd>${st && ["locked", "open"].includes(st.locker) ? st.locker : "unknown"}</dd>
+        <dt>Last report</dt><dd>${new Date(pi.timestamp).toLocaleTimeString()}</dd></dl>`;
+    }
+    box.innerHTML = html;
+  } catch (e) { box.textContent = "Cannot read the Pi status: " + errText(e); }
+}
+
+$("login-form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  say("login-msg", "");
+  try {
+    await api("POST", "/login", { username: $("login-user").value, password: $("login-pass").value });
+    $("login-pass").value = "";
+    showOps(true); loadOps();
+  } catch (e) { say("login-msg", e.status === 401 ? "Wrong username or password." : errText(e), "err"); }
+});
+
+$("logout-btn").addEventListener("click", async () => {
+  try { await api("POST", "/logout"); } catch (e) {}
+  opsSettings = null; showOps(false); say("login-msg", "");
+});
+
+$("settings-form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const v = { cooldown_s: parseInt($("set-cooldown").value, 10), daily_cap: parseInt($("set-cap").value, 10), presses_per_plant: parseInt($("set-ppp").value, 10) };
+  if (Object.values(v).some(n => !Number.isInteger(n) || n < 1) || v.presses_per_plant > 10) {
+    say("settings-msg", "Use whole numbers ≥ 1 (presses per plant: 1 to 10).", "err"); return;
+  }
+  const body = {};
+  for (const k in v) if (!opsSettings || v[k] !== opsSettings[k]) body[k] = v[k];
+  if (!Object.keys(body).length) { say("settings-msg", "Nothing changed."); return; }
+  try {
+    await api("PUT", "/settings", body);
+    say("settings-msg", "Saved.", "ok");
+    loadOps(); loadDashboard(currentRange, false);
+  } catch (e) {
+    if (e.status === 401) { showOps(false); say("login-msg", "Session ended. Please log in again.", "err"); }
+    else say("settings-msg", errText(e), "err");
+  }
+});
+
+$("unlock-btn").addEventListener("click", async () => {
+  if (!confirm("Open the plant locker now?")) return;
+  const btn = $("unlock-btn"); btn.disabled = true; say("unlock-msg", "");
+  try {
+    await api("POST", "/locker/unlock");
+    say("unlock-msg", "Unlock sent. The locker locks again by itself.", "ok");
+    loadActions();
+  } catch (e) {
+    if (e.status === 401) { showOps(false); say("login-msg", "Session ended. Please log in again.", "err"); }
+    else say("unlock-msg", e.status === 503 ? "The station is not reachable (MQTT broker down): nothing was opened." : errText(e), "err");
+  } finally { btn.disabled = false; }
+});
+
 function switchView(view) {
-  const isMap = view === "map";
-  $("view-dashboard").hidden = isMap;
-  $("view-map").hidden = !isMap;
-  $("range-controls").style.display = isMap ? "none" : "flex";
+  for (const v of ["dashboard", "map", "ops"]) $("view-" + v).hidden = v !== view;
+  $("range-controls").style.display = view === "dashboard" ? "flex" : "none";
   document.querySelectorAll(".tabs button").forEach(btn => {
     btn.setAttribute("aria-pressed", String(btn.dataset.view === view));
   });
-  if (isMap) {
-    initMap();
-  } else {
-    requestAnimationFrame(() => {
-      [...Object.values(gaugeCharts), ...Object.values(condCharts), ...Object.values(cmpCharts), pressesChart, hoursChart, passChart].forEach(c => c.resize());
-    });
-  }
+  if (view !== "ops") clearInterval(opsTimer);
+  if (view === "map") initMap();
+  else if (view === "ops") openOps();
+  else requestAnimationFrame(() => {
+    [...Object.values(gaugeCharts), ...Object.values(condCharts), ...Object.values(cmpCharts), pressesChart, hoursChart, passChart].forEach(c => c.resize());
+  });
 }
 
 document.querySelectorAll(".tabs button").forEach(btn => btn.addEventListener("click", () => {
@@ -717,6 +992,8 @@ document.querySelectorAll(".range button").forEach(btn => btn.addEventListener("
 
 initContainers();
 loadDashboard(currentRange, false);
+loadAir();
+setInterval(loadAir, 10 * 60 * 1000);   // the back end caches it for 30 min
 setInterval(() => loadDashboard(currentRange, true), GAUGE_REFRESH_MS);
 </script>
 </body>
