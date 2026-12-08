@@ -237,7 +237,7 @@
     </div>
   </div>
 
-    <!-- SCREEN 3: OPERATIONS (login required) -->
+  <!-- SCREEN 3: OPERATIONS (login required) -->
   <div id="view-ops" hidden>
     <div class="map-header"><h1>Operations</h1><span id="ops-hint" role="status"></span></div>
 
@@ -289,7 +289,7 @@
 </div>
 
 <script>
-const API_URL = "/api/dashboard", CONDITIONS_URL = "/conditions", STATUS_URL = "/status", LOGIN_URL = "/login";
+const API_URL = "/api/dashboard", CONDITIONS_URL = "/conditions", STATUS_URL = "/status";
 const REPORT_URL = "/report";   // #44: by_hour, daily (presses, passers-by, sensor averages), plants
 let TARGET = 10;                          // sightings per plant (= number of LEDs)
 const GAUGE_REFRESH_MS = 10000, STALE_AFTER_MS = 120000;
@@ -623,7 +623,7 @@ async function loadDashboard(range, onlyGauges) {
     }
     setBanner(""); setSource(`Live · ${range}`);
   } catch (err) {
-    if (err.auth) setBanner(`Session ended. Open the <b>Operations</b> tab to log in again.`);
+    if (err.auth) setBanner(`Login required: open the <b>Operations</b> tab to log in.`);
     else setBanner(`Cannot reach the station API (${err.message}). The values below may be out of date.`);
     setSource("API unavailable", "bad");
   }
@@ -655,9 +655,9 @@ async function loadDashboard(range, onlyGauges) {
 // ---- official outdoor air quality (public, GET /air-quality) ----
 function aqClass(level) {
   const s = String(level || "").toLowerCase().trim();
-  if (/^(muy )?buen[oa]/.test(s)) return "good";
-  if (/^(regular|admisible)/.test(s)) return "fair";
-  if (/^(muy |extremadamente )?mal[oa]/.test(s)) return "poor";
+  if (/^(muy )?buen[oa]$/.test(s)) return "good";
+  if (/^(mejorable|regular|admisible)$/.test(s)) return "fair";
+  if (/^(muy |extremadamente )?(mal[oa]|desfavorable)$/.test(s)) return "poor";
   return "";
 }
 
@@ -678,7 +678,8 @@ async function loadAir() {
   }
   const t = d.measured_at ? new Date(d.measured_at) : null;
   const when = t && !isNaN(t) ? t.toLocaleString([], { weekday:"short", hour:"2-digit", minute:"2-digit" }) : (d.measured_at || "");
-  const pol = Object.entries(d.pollutants || {}).slice(0, 4).map(([k, v]) => `${k} ${v}`).join(" · ");
+  const KEY_POLLUTANTS = ["NO2", "PM10", "PM2,5", "O3"];
+  const pol = KEY_POLLUTANTS.filter(k => k in (d.pollutants || {})).map(k => `${k} ${d.pollutants[k]} µg/m³`).join(" · ");
   $("aq-info").textContent = [d.station, when && "measured " + when, pol, d.stale ? "(older value)" : ""].filter(Boolean).join(" · ");
   $("aq-disclaimer").textContent = d.disclaimer || "";
 }
@@ -825,14 +826,26 @@ async function openOps() {
 
 async function loadOps() {
   try {
-    const [s, actions] = await Promise.all([api("GET", "/settings"), api("GET", "/operator-actions?limit=10")]);
+    const s = await api("GET", "/settings");
     opsSettings = s;
     $("set-cooldown").value = s.cooldown_s;
     $("set-cap").value = s.daily_cap;
     $("set-ppp").value = s.presses_per_plant;
     $("set-ppp-note").textContent = s.presses_per_plant_active !== s.presses_per_plant
       ? `The round in progress still needs ${s.presses_per_plant_active}; the new value applies from the next plant.` : "";
-    const ul = $("actions-log"); ul.innerHTML = "";
+  } catch (e) {
+    if (e.status === 401) { showOps(false); say("login-msg", "Session ended. Please log in again.", "err"); return; }
+    say("settings-msg", "Could not load settings: " + errText(e), "err");
+  }
+  loadActions();
+  loadPi();
+}
+
+async function loadActions() {
+  const ul = $("actions-log");
+  try {
+    const actions = await api("GET", "/operator-actions?limit=10");
+    ul.innerHTML = "";
     if (!actions.length) ul.innerHTML = "<li>No actions yet.</li>";
     for (const a of actions) {
       const li = document.createElement("li");
@@ -841,9 +854,8 @@ async function loadOps() {
     }
   } catch (e) {
     if (e.status === 401) { showOps(false); say("login-msg", "Session ended. Please log in again.", "err"); return; }
-    say("settings-msg", "Could not load settings: " + errText(e), "err");
+    ul.innerHTML = ""; ul.appendChild(Object.assign(document.createElement("li"), { textContent: "Could not load actions: " + errText(e) }));
   }
-  loadPi();
 }
 
 const PI_LIMITS = {
@@ -877,6 +889,8 @@ function assessDevice(pi, st, cond) {
   return { level, items };
 }
 
+const num = (v, d) => v == null ? "–" : Number(v).toFixed(d);
+
 async function loadPi() {
   const box = $("pi-box");
   try {
@@ -887,18 +901,18 @@ async function loadPi() {
     ]);
     const a = assessDevice(pi, st, cond), L = PI_LIMITS;
     const pill = (txt, kind) => `<span class="pill ${kind || ""}">${txt}</span>`;
-    const tone = (v, warn, bad) => v >= bad ? "bad" : v >= warn ? "warn" : "";
+    const tone = (v, warn, bad) => v == null ? "" : v >= bad ? "bad" : v >= warn ? "warn" : "";
     let html = `<p style="margin:0 0 10px">${pill(["Device OK", "Check soon", "Needs attention"][a.level], ["", "warn", "bad"][a.level])}</p>`;
     html += a.items.length
       ? `<ul class="log">${a.items.map(i => `<li>${i.lvl === 2 ? "🔴" : "🟡"} ${i.text}</li>`).join("")}</ul>`
       : `<p class="note" style="margin:0">Nothing to do right now.</p>`;
     if (pi.timestamp != null) {
       html += `<dl class="kv" style="margin-top:12px">
-        <dt>CPU temperature</dt><dd>${pill(pi.cpu_temp_c.toFixed(1) + " °C", tone(pi.cpu_temp_c, L.tempWarn, L.tempBad))}</dd>
-        <dt>CPU load (1 min)</dt><dd>${pill(pi.cpu_load_1m.toFixed(2), tone(pi.cpu_load_1m, L.loadWarn, L.loadBad))}</dd>
-        <dt>SD card used</dt><dd>${pill(pi.disk_used_pct.toFixed(1) + " %", tone(pi.disk_used_pct, L.diskWarn, L.diskBad))}</dd>
+        <dt>CPU temperature</dt><dd>${pill(num(pi.cpu_temp_c, 1) + " °C", tone(pi.cpu_temp_c, L.tempWarn, L.tempBad))}</dd>
+        <dt>CPU load (1 min)</dt><dd>${pill(num(pi.cpu_load_1m, 2), tone(pi.cpu_load_1m, L.loadWarn, L.loadBad))}</dd>
+        <dt>SD card used</dt><dd>${pill(num(pi.disk_used_pct, 1) + " %", tone(pi.disk_used_pct, L.diskWarn, L.diskBad))}</dd>
         <dt>Station script</dt><dd>${st && st.online != null ? (st.online ? "online" : "offline") : "unknown"}</dd>
-        <dt>Locker</dt><dd>${st && st.locker ? st.locker : "unknown"}</dd>
+        <dt>Locker</dt><dd>${st && ["locked", "open"].includes(st.locker) ? st.locker : "unknown"}</dd>
         <dt>Last report</dt><dd>${new Date(pi.timestamp).toLocaleTimeString()}</dd></dl>`;
     }
     box.innerHTML = html;
@@ -945,7 +959,7 @@ $("unlock-btn").addEventListener("click", async () => {
   try {
     await api("POST", "/locker/unlock");
     say("unlock-msg", "Unlock sent. The locker locks again by itself.", "ok");
-    loadOps();
+    loadActions();
   } catch (e) {
     if (e.status === 401) { showOps(false); say("login-msg", "Session ended. Please log in again.", "err"); }
     else say("unlock-msg", e.status === 503 ? "The station is not reachable (MQTT broker down): nothing was opened." : errText(e), "err");
