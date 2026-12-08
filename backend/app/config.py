@@ -113,6 +113,11 @@ class Settings:
     weather_refresh_seconds: int = 900  # Open-Meteo updates "current" every 15 min
     weather_enabled: bool = True  # False = no thread, no requests (offline work, tests)
 
+    # Official outdoor air quality from Open Data Euskadi (#47), see app/air_quality.py
+    official_aq_url: str = "https://api.euskadi.eus/air-quality"
+    official_aq_station: str = "60"  # MAZARREDO, Bilbao (next to the Guggenheim)
+    aq_cache_seconds: int = 1800
+
 
 def _get_log_dir() -> Path:
     """LOG_DIR from .env. Empty = logs/ in the repo root; relative = from the repo root."""
@@ -150,6 +155,9 @@ def load_settings() -> Settings:
         # (and 0 would never wait at all).
         weather_refresh_seconds=max(60, _get_int("WEATHER_REFRESH_SECONDS", 900)),
         weather_enabled=_get_bool("WEATHER_ENABLED", True),
+        official_aq_url=_get_str("OFFICIAL_AQ_URL", "https://api.euskadi.eus/air-quality"),
+        official_aq_station=_get_str("OFFICIAL_AQ_STATION", "60"),
+        aq_cache_seconds=_get_int("AQ_CACHE_SECONDS", 1800),
     )
 
 

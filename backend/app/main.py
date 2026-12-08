@@ -19,15 +19,16 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import auth, logging_setup, mqtt, rules, storage, weather
+from app import air_quality, analytics, auth, logging_setup, mqtt, rules, storage, weather
 from app.config import REPO_ROOT, settings
 from app.models import (
+    AirQualityOut,
     HealthOut,
     LoginIn,
     OperatorActionOut,
@@ -36,6 +37,7 @@ from app.models import (
     PressOut,
     ReadingIn,
     ReadingOut,
+    ReportOut,
     SettingsIn,
     SessionOut,
     SettingsOut,
@@ -547,6 +549,43 @@ def get_dashboard(range: str = "24h") -> dict:
 
 
 @app.get(
+    "/report",
+    response_model=ReportOut,
+    tags=["web page"],
+    summary="Analytics report: averages, medians and weekly trend",
+    description=(
+        "Report over the last `range` local days (Europe/Madrid), today included "
+        "so far: `7d` or `30d` (default), anything else → 422.\n\n"
+        "Days are counted from `first_day`, the first day with any data in the "
+        "range, so days before the station started don't pull the averages down.\n\n"
+        "- `presses`: accepted presses: total, average and median per day, best day\n"
+        "- `by_hour`: per local clock hour 0–23, median and average presses in that "
+        "hour over the counted days (0 for a day without presses then)\n"
+        "- `daily`: per day presses, passers-by, plants (target / manual), presses "
+        "per 100 passers-by and the daily average of every sensor\n"
+        "- `environment_averages`: average of the daily sensor averages\n"
+        "- `weekly`: Monday-start weeks with presses, passers-by, plants and "
+        "`change_pct` (presses vs the week before)\n"
+        "- `plants`: totals by trigger\n\n"
+        "Counts are 0 when nothing was counted; averages are `null` when there "
+        "is no data. No uptime numbers: station status has no history.\n\n"
+        "No login needed (read-only)."
+    ),
+    responses=DATABASE_DOWN_RESPONSE,
+)
+def get_report(
+    report_range: Literal["7d", "30d"] = Query(
+        analytics.DEFAULT_REPORT_RANGE, alias="range", description="7d or 30d."
+    ),
+) -> ReportOut:
+    now = now_utc()
+    _, _, start_utc = analytics.report_window(now, analytics.REPORT_RANGES[report_range])
+    # Database down: StorageUnavailable -> 503 (see the handler above).
+    rows = storage.get_report_rows(settings.station_id, start_utc)
+    return ReportOut(**analytics.build_report(report_range, now, **rows))
+
+
+@app.get(
     "/pi-status",
     response_model=PiStatusOut,
     tags=["web page"],
@@ -568,6 +607,33 @@ def get_pi_status() -> PiStatusOut:
         cpu_load_1m=latest.get("cpu_load_1m"),
         disk_used_pct=latest.get("disk_used_pct"),
     )
+
+@app.get(
+    "/air-quality",
+    response_model=AirQualityOut,
+    tags=["web page"],
+    summary="Official outdoor air quality near Deusto (Open Data Euskadi)",
+    description=(
+        "Newest hourly official air quality of the station `OFFICIAL_AQ_STATION` "
+        "(default `60` = MAZARREDO, Bilbao) from Open Data Euskadi (#47): the "
+        "station's level (e.g. `Muy buena`, `Buena`) and the pollutant values. "
+        "Kept in memory for `AQ_CACHE_SECONDS` (default 1800).\n\n"
+        "Open Data Euskadi down or slow: the last value with `stale: true`, or "
+        "`available: false` with `error` if there is none yet. Still `200`: "
+        "the official data is extra information. A failed fetch is not retried "
+        "for 2 min.\n\n"
+        "Official outdoor data, published hourly with a delay of a few hours: "
+        "not directly comparable to the station's own sensor.\n\n"
+        "No login needed (read-only)."
+    ),
+)
+def get_air_quality() -> AirQualityOut:
+    data = air_quality.get_official_air_quality(
+        url=settings.official_aq_url,
+        station=settings.official_aq_station,
+        cache_seconds=settings.aq_cache_seconds,
+    )
+    return AirQualityOut(**data)
 
 
 @app.get(
@@ -707,12 +773,16 @@ def get_session(session: Optional[str] = Cookie(default=None)) -> SessionOut:
     summary="Open the plant cupboard (manual unlock)",
     description=(
         "Sends the MQTT unlock command (`cmd/unlock`, `trigger: manual`); the "
-        "device opens the latch and locks it again after 60 s. Logged in "
-        "`operator_actions` (`action: locker_unlock`).\n\n"
+        "device opens the latch and locks it again after "
+        "`LATCH_RELOCK_SECONDS` (default 60 s). Logged in "
+        "`operator_actions` (`action: locker_unlock`), and stored as a "
+        "`rewards` point (`trigger: manual`) with `presses_in_cycle` = the "
+        "count at the moment of the unlock (can be 0 or less than the target) "
+        "and `presses_per_plant` = the target of the current round.\n\n"
         "Does NOT change the progress toward the next plant (count stays as it is).\n\n"
-        "503 if the MQTT broker is not connected (nothing sent). If only the "
-        "log entry cannot be written (InfluxDB down), the answer is still 200: "
-        "the cupboard was already opened.\n\n"
+        "503 if the MQTT broker is not connected (nothing sent, nothing stored). "
+        "If the `rewards` point or the log entry cannot be written (InfluxDB "
+        "down), the answer is still 200: the cupboard was already opened.\n\n"
         "**Login required** (`POST /login`), else 401."
     ),
     responses={
@@ -743,8 +813,20 @@ def unlock_locker() -> UnlockOut:
 
     # A manual unlock is an operator action, not a plant earned by presses:
     # the progress count and the LED bar stay as they are.
-    # TODO(#41): storage.save_reward(station_id, "manual", ...) once #41 is merged
 
+    # A `rewards` point for every unlock command SENT (#41, #111), here with
+    # trigger "manual". presses_in_cycle = the count at this moment (can be 0
+    # or less than the target), presses_per_plant = the current round's target.
+    # The cupboard is already opening, so a database problem never becomes an
+    # error answer: log it and go on. get_progress is inside the try because
+    # it reads InfluxDB the first time it is used (e.g. after a restart).
+    try:
+        count, round_target = storage.get_progress(station_id)
+        storage.save_reward(station_id, "manual", count, round_target)
+    except storage.StorageUnavailable as error:
+        log.error("Manual unlock %s sent but rewards point not saved: %s", command_id, error)
+
+    # Written even if the rewards point above failed: the two are independent.
     try:
         storage.save_operator_action(station_id, "locker_unlock", "manual unlock")
     except storage.StorageUnavailable as error:

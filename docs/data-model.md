@@ -149,7 +149,7 @@ Unlock command:
 
 - `trigger` is `target` (count reached) or `manual` (`POST /locker/unlock` on the web page, #60).
 - `command_id` is `"c-"` + a random UUID4 in hex (32 characters). The device ignores a `command_id` it has already handled, because QoS 1 can deliver a command twice. A random ID instead of a counter, so the IDs stay unique after a back end restart.
-- The back end sends `cmd/led` with the current level again when it receives status `"online": true` (device script started or reconnected), because commands are not retained.
+- Commands are not retained, so the back end sends `cmd/led` with the current level again when the device script comes (back) online (#112). The device publishes `"online": true` when it starts, after every MQTT reconnect, and after every latch change. The back end resends on `"online": true` if it has no status yet (back end just started or reconnected to the broker: the retained status counts as the first one), if the last status was `"online": false`, or if `locker` is unchanged. An identical `"online": true` again also resends: after a short network drop the broker may not have sent the last will (keepalive 30 s), and `cmd/led` sent during the drop were lost. If the station was online and only `locker` changed (latch opened or locked again), nothing is sent. `"online": false` never sends anything.
 - While the broker is down, commands are skipped (not queued): the back end logs it and the press is still stored and answered normally. A late unlock could open the cupboard when nobody is there.
 - `level` is absolute, so a repeated LED command does no harm. An unlock command while the locker is already open does nothing.
 - After an unlock, the device script locks the latch again after 60 s and publishes status `locker: locked`.
@@ -192,6 +192,10 @@ InfluxDB 2, in Docker on the Pi. It is the only database.
 | Measurement | Tags | Fields (type, unit) | Written when |
 |---|---|---|---|
 | `rewards` | `station_id`, `trigger` (`target` / `manual`) | `presses_in_cycle` (int, count)<br/>`presses_per_plant` (int, count) | Each time the back end sends an unlock command |
+
+- `trigger=target`: the count reached the target (`POST /presses`). `presses_in_cycle` = `presses_per_plant` = the round that just ended.
+- `trigger=manual`: an operator pressed the unlock button (`POST /locker/unlock`). `presses_in_cycle` = the count at the moment of the unlock (can be 0 or less than the target; the round goes on), `presses_per_plant` = the current round's target.
+- Plants earned by visitors = points with `trigger=target` only. A manual unlock opens the cupboard, but it is not a plant earned by presses.
 
 ### `pi_status`
 

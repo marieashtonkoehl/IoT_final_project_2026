@@ -57,7 +57,7 @@ Notes:
 - The back end is the only part that reads from or writes to InfluxDB.
 - The Mosquitto port is bound to `127.0.0.1`, so only programs on the Pi can reach the broker.
 - InfluxDB 2 and Mosquitto run in Docker, from the same `compose.yaml`.
-- External data is fetched by the back end, not shown in the diagram. Outdoor weather from Open-Meteo (#36, see "Other data flows"); air quality and Bilbao green spaces later (#47, #46).
+- External data, not shown in the diagram: the back end fetches outdoor weather from Open-Meteo (#36, see "Other data flows") and official air quality from Open Data Euskadi (#47). The Bilbao green spaces are a static GeoJSON file (`frontend/data/bilbao-parks.geojson`, from OpenStreetMap) loaded by the web page map (#46, #116), not fetched by the back end.
 - No Grafana. The web page is the only dashboard.
 
 ## Components
@@ -79,7 +79,7 @@ Nothing else runs from cron. Timed sensor readings happen inside the device scri
 
 - **Editable settings** (cooldown, daily cap, presses per plant) are stored in InfluxDB, measurement `settings`. Each change is a new point. The newest point is the current setting. `.env` gives the start values, used only when there is no `settings` point yet; after that InfluxDB wins and later `.env` changes are ignored (issue #27).
 - **Login**: one shared login for operators and partners. One username (`OPERATOR_USERNAME`) and one password hash (`OPERATOR_PASSWORD_HASH`, PBKDF2-SHA256, made with `scripts/hash_password.py`) in `.env` on the Pi, never the plain password (issue #60). **Already set on the Pi**; the password is shared privately within the team, never in the repo, chat or wiki. Don't make a new hash on the Pi: that changes the password for everyone. Change it only when the whole team agreed. `POST /login` starts a session: a random token in the cookie `session` (HttpOnly, SameSite=Strict, Path=/, 8 h). The cookie is not Secure because we use plain http: opened directly at `http://<pi-ip>:8000` on the Wi-Fi, the login and the session cookie are sent unencrypted, so anyone on the same network could read them. Fine for the demo on our own network, not for a public network; an SSH tunnel (or https) would encrypt it. Sessions are kept in the back end's memory only, so they end after 8 h or when the back end restarts. Empty or invalid hash → nobody can log in (ERROR "login disabled" in the log at start).
-- **What needs the login**: `GET` / `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Without a valid session → `401 {"detail": "Login required"}`. The read-only endpoints (`/status`, `/conditions`, `/api/dashboard`, `/pi-status`) and `/health` are open for now (still to decide); the device endpoints (`/presses`, `/readings`) have no login but are only accepted from the Pi itself (127.0.0.1 / ::1), else `403`.
+- **What needs the login**: `GET` / `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Without a valid session → `401 {"detail": "Login required"}`. The read-only endpoints (`/status`, `/conditions`, `/api/dashboard`, `/report`, `/pi-status`) and `/health` are open for now (still to decide); the device endpoints (`/presses`, `/readings`) have no login but are only accepted from the Pi itself (127.0.0.1 / ::1), else `403`.
 - **Action log**: real settings changes (a `PUT /settings` with the same values as now is not logged) and manual unlocks are logged in measurement `operator_actions`: what and when (not who, because the login is shared). Logins are not written there, only to `backend.log`.
 - Possible next step: separate accounts per person, so the log can also record who did what.
 - **Read interval per sensor** comes from `.env` (set after Sprint 1 tests).
@@ -116,12 +116,35 @@ Used by the web page. **Login** = needs the cookie from `POST /login`, else `401
 | GET | `/rewards?from=&to=` | to decide | Unlocks: time, trigger, presses in cycle |
 | GET | `/pi-status` | – | Latest Pi health: CPU temperature, load, disk, and when it was measured (issue #38) |
 | GET | `/weather` | – | Newest outdoor weather from Open-Meteo (cache, never a live call): `temp_c`, `humidity_pct`, `precipitation_mm`, `wind_kmh`, `cloud_cover_pct`, `weather_code`, `is_day`, `observed_at`, `fetched_at`, `stale` (older than 1 h), `source` (`Open-Meteo`), `attribution` ("Weather data by Open-Meteo.com", the page must show it) + `attribution_url`. Nothing fetched yet → still `200`, values `null`, `stale: true` (issue #36) |
-| GET | `/report` | to decide | Averages, medians, trends (issue #44) |
+| GET | `/report?range=7d\|30d` | – | Analytics report over the last 7 or 30 local days (default `30d`, anything else → `422`): presses per day (total, average, median, best day), median and average presses per clock hour, one entry per day (presses, passers-by, plants, presses per 100 passers-by, sensor averages), sensor averages over the range, Monday-start weeks with the change in presses, plant totals. `503` when InfluxDB is down. See [Analytics report](#analytics-report) (issue #44) |
+| GET | `/air-quality` | – | Newest official outdoor air quality of Open Data Euskadi station `OFFICIAL_AQ_STATION` (default `60` = MAZARREDO, Bilbao): `level` (e.g. `Muy buena`), `pollutants`, `measured_at`, `cached`, `stale`, `error`, `disclaimer`. Cached for `AQ_CACHE_SECONDS` (default 30 min); API down → old value with `stale: true`, or `available: false`. Always `200` (issue #47) |
 
 - FastAPI also serves the web page (`frontend/`) and the OpenAPI docs (`/docs`), on the same server as the API.
 - For now, `/api/dashboard` covers what `/presses/summary` and `/history/{field}` were planned for (presses per day, sensor history). Those two are not built yet.
 - `from` / `to` are ISO 8601 UTC timestamps. Charts show the last 24 h by default; a picker switches to 7 d or 30 d.
-- Live gauges and status: the web pages poll `/status` and `/conditions` every 10 s (`REFRESH_SECONDS` in `index.html`, `GAUGE_REFRESH_MS` in `dashboard.html`, at the top of the page script). `dashboard.html` loads `/api/dashboard` (the charts) only on opening and when the range changes.
+- Live gauges and status: the web page polls `/status` and `/conditions` every 10 s (`GAUGE_REFRESH_MS` at the top of the page script in `index.html`). It loads `/api/dashboard` (the charts) only on opening and when the range changes, and `/report` for the #45 charts.
+
+## Analytics report
+
+`GET /report?range=7d|30d` (issue #44, user story #8). InfluxDB only sums or averages per hour or per day (`backend/app/storage.py`); the statistics are done in Python (`backend/app/analytics.py`, standard `statistics` module). All days and hours are local time (Europe/Madrid, like the daily cap). Numbers have 1 decimal.
+
+**Which days count.** The range is the last 7 or 30 local days, today included (today only so far). `from` / `to` show that range. But days are counted only from `first_day`, the first day with any data (press, reading, passer-by or plant) in the range. Before that day the station was not running yet; counting those days as 0 presses would pull every average and median down. `days_counted` = days from `first_day` to today.
+
+**Missing data.** A count with no data is 0 (no presses, passers-by or plants that day or hour). A sensor average with no data is `null`: no reading is not the same as 0 °C or 0 %.
+
+What each number means:
+
+- `presses.total`: accepted presses in the counted days (rejected presses, cooldown or daily cap, never count).
+- `presses.average_per_day`: `total` / `days_counted`.
+- `presses.median_per_day`: the middle value when the daily presses are sorted: half of the days had fewer, half had more. Unlike the average, one very busy day (a school visit) hardly moves it.
+- `presses.best_day`: the day with the most presses (the earliest one on a tie), `null` if there are none.
+- `by_hour`: 24 entries, one per clock hour (hour 17 = 17:00–17:59). For each hour: the presses in that hour on every counted day (0 if none), then their `median` and `average`. This is "median presses per hour": e.g. median 2 at hour 17 means that on at least half of the days there were 2 or more presses between 17:00 and 18:00. Hours of today that have not started yet are left out. At the summer-time change the clock hour 02:00 happens twice (October; both count for hour 2) or not at all (March; 0).
+- `daily`: one entry per counted day: `presses`, `passersby` (sum of the ultrasonic `motion_count`), `plants_target` (earned by presses), `plants_manual` (manual unlocks), `presses_per_100_passersby` (`presses / passersby × 100`, `null` when no passers-by were counted), and the daily average of every sensor (`temperature_c`, `humidity_pct`, `light_pct`, `pressure_hpa`, `soil_moisture_pct`, `tvoc_ppb`, `eco2_ppm`).
+- `environment_averages`: per sensor, the average of its daily averages (every day weighs the same, also when it had more readings).
+- `weekly`: Monday-to-Sunday weeks, oldest first: `presses`, `passersby`, `plants_target` (earned by presses), `plants_manual` (manual unlocks) and `change_pct`, the change in presses from the week before in %. `partial: true` when fewer than 7 days of that week are counted (this week, or the first week of the range or of the data). `change_pct` only compares two full weeks: it is `null` when this week or the week before is partial (so also for the first week), or when the week before had 0 presses. The front end can show `change_pct` as it is, without its own rule.
+- `plants`: `total_target` and `total_manual` over the counted days.
+
+No uptime or offline numbers: the station status (online, locker) is not stored in InfluxDB (only the newest status, in memory), so there is no history to compute them from.
 
 ## Data flow: one button press
 
@@ -143,7 +166,7 @@ Used by the web page. **Login** = needs the cookie from `POST /login`, else `401
    4. After 60 s the device script locks the latch again and publishes `locker: locked`.
 10. On its next poll, the web page shows the new press, progress and locker state.
 
-Manual unlock: a logged-in user presses the unlock button → `POST /locker/unlock` → the back end publishes `cmd/unlock` (`trigger: manual`), logs it in `operator_actions` (`action: locker_unlock`) and, once #41 is merged, writes `rewards` with `trigger=manual` → steps 9.3–9.4 (the device script does not act on `cmd/unlock` yet: #41). The progress count and the LED bar do not change: a manual unlock is not a plant earned by presses. Broker down → `503`, nothing sent.
+Manual unlock: a logged-in user presses the unlock button → `POST /locker/unlock` → the back end publishes `cmd/unlock` (`trigger: manual`), logs it in `operator_actions` (`action: locker_unlock`) and writes `rewards` with `trigger=manual` (`presses_in_cycle` = the count at that moment, can be 0 or less than the target; `presses_per_plant` = the current round's target) → steps 9.3–9.4. The progress count and the LED bar do not change: a manual unlock is not a plant earned by presses. Broker down → `503`, nothing sent, nothing stored. InfluxDB down → still `200` (the cupboard is already opening), the missing `rewards` / `operator_actions` point is logged as an error.
 
 The MVP does not detect whether a plant was taken.
 

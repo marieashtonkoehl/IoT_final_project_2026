@@ -1,6 +1,7 @@
 """The `rewards` measurement (issue #41): one point per unlock command sent.
 
-Format of the point (no database needed), and when POST /presses writes it.
+Format of the point (no database needed), and when POST /presses
+(trigger=target) and POST /locker/unlock (trigger=manual, #111) write it.
 In the tests PRESSES_PER_PLANT is 3 (conftest.py), so the 3rd accepted
 press earns a plant. Presses are 20 s apart (cooldown is 10 s).
 """
@@ -46,7 +47,7 @@ def test_reward_line_protocol():
 
 
 def test_reward_record_manual_trigger():
-    # Used later by the manual unlock (#60).
+    # Used by the manual unlock (POST /locker/unlock, #111).
     record = storage.reward_record("deusto-ria-01", "manual", 4, 10, utc(TEST_NOW))
     assert record["tags"] == {"station_id": "deusto-ria-01", "trigger": "manual"}
     assert record["fields"] == {"presses_in_cycle": 4, "presses_per_plant": 10}
@@ -178,3 +179,95 @@ def test_plant_press_just_under_limit_still_unlocks(client, store, broker, clock
     assert [c[0] for c in broker.commands()].count("unlock") == 1
     [reward] = stored(store, "rewards")
     assert reward["fields"] == {"presses_in_cycle": 3, "presses_per_plant": 3}
+
+
+
+# POST /locker/unlock (manual unlock, #111)
+
+
+def database_down(*args, **kwargs):
+    raise storage.StorageUnavailable("Database not available (test)")
+
+
+def test_manual_unlock_writes_one_manual_reward(logged_in, store, broker):
+    earn_one_plant(logged_in, ONE_PLANT[:2])  # count 2 of 3
+
+    assert logged_in.post("/locker/unlock").status_code == 200
+
+    # The count at the moment of the unlock (less than the target) and the target.
+    [reward] = stored(store, "rewards")
+    assert reward["tags"] == {"station_id": "deusto-ria-01", "trigger": "manual"}
+    assert reward["fields"] == {"presses_in_cycle": 2, "presses_per_plant": 3}
+    assert reward["time"] == utc(TEST_NOW)
+    # A manual unlock is not a plant earned by presses: the round goes on.
+    assert logged_in.get("/status").json()["count"] == 2
+    assert [c[0] for c in broker.commands()][-1] == "unlock"  # no LED command after it
+
+
+def test_manual_unlock_at_count_0(logged_in, store):
+    assert logged_in.post("/locker/unlock").status_code == 200
+    [reward] = stored(store, "rewards")
+    assert reward["fields"] == {"presses_in_cycle": 0, "presses_per_plant": 3}
+
+
+def test_manual_unlock_uses_the_round_target(logged_in, store):
+    # The round started with 3; a change in the middle applies only to the
+    # next round, so the reward has the target of the round in progress.
+    earn_one_plant(logged_in, ONE_PLANT[:1])
+    assert logged_in.put("/settings", json={"presses_per_plant": 8}).status_code == 200
+
+    logged_in.post("/locker/unlock")
+
+    [reward] = stored(store, "rewards")
+    assert reward["fields"] == {"presses_in_cycle": 1, "presses_per_plant": 3}
+
+
+def test_manual_unlock_then_target_gives_two_rewards(logged_in, store):
+    earn_one_plant(logged_in, ONE_PLANT[:1])
+    logged_in.post("/locker/unlock")
+    earn_one_plant(logged_in, ONE_PLANT[1:])  # the round still ends at 3
+
+    rewards = stored(store, "rewards")
+    assert [r["tags"]["trigger"] for r in rewards] == ["manual", "target"]
+    assert [r["fields"]["presses_in_cycle"] for r in rewards] == [1, 3]
+
+
+def test_no_manual_reward_when_broker_is_down(logged_in, store, broker):
+    broker.connected = False
+    assert logged_in.post("/locker/unlock").status_code == 503
+    assert stored(store, "rewards") == []  # nothing was sent
+
+
+@pytest.mark.parametrize("failing", ["save_reward", "get_progress"])
+def test_manual_unlock_is_200_when_reward_fails(logged_in, store, broker, monkeypatch, caplog, failing):
+    monkeypatch.setattr(storage, failing, database_down)
+
+    with caplog.at_level(logging.WARNING):
+        response = logged_in.post("/locker/unlock")
+
+    # The cupboard is already opening: 200, one ERROR, and the action log
+    # is still written.
+    assert response.status_code == 200
+    assert response.json()["sent"] is True
+    assert stored(store, "rewards") == []
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    message = errors[0].getMessage()
+    assert "Manual unlock" in message and "sent but rewards point not saved" in message
+    assert response.json()["command_id"] in message
+    [action] = stored(store, "operator_actions")
+    assert action["tags"]["action"] == "locker_unlock"
+
+
+def test_manual_reward_written_when_action_log_fails(logged_in, store, monkeypatch, caplog):
+    monkeypatch.setattr(storage, "save_operator_action", database_down)
+
+    with caplog.at_level(logging.WARNING):
+        response = logged_in.post("/locker/unlock")
+
+    assert response.status_code == 200
+    [reward] = stored(store, "rewards")
+    assert reward["tags"]["trigger"] == "manual"
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert "not logged in operator_actions" in errors[0].getMessage()
