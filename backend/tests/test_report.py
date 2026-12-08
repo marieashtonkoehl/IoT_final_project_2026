@@ -90,7 +90,45 @@ def test_report_7d_leaves_out_older_days(client, some_data):
     assert "2026-11-20" not in [d["date"] for d in body["daily"]]
 
 
-@pytest.mark.parametrize("bad", ["24h", "1y", "7", ""])
+def test_report_24h_is_today_only(client, some_data):
+    # #114: today (Tue 1 Dec) since local midnight. Two presses today at 09:00 and
+    # 11:00 local; the presses of 30 Nov are left out. The first press today is
+    # the 3rd in the round (PRESSES_PER_PLANT=3 in conftest): one plant earned today.
+    client.post("/presses", json=make_press("2026-12-01T08:00:00Z"))
+    client.post("/presses", json=make_press("2026-12-01T10:00:00Z"))
+    response = client.get("/report", params={"range": "24h"})
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["range"], body["from"], body["to"]) == ("24h", "2026-12-01", "2026-12-01")
+    assert (body["first_day"], body["days_counted"]) == ("2026-12-01", 1)
+    assert body["presses"] == {
+        "total": 2,
+        "average_per_day": 2.0,
+        "median_per_day": 2.0,
+        "best_day": {"date": "2026-12-01", "count": 2},
+    }
+    assert [d["date"] for d in body["daily"]] == ["2026-12-01"]
+    # one day: median = average = the presses in that hour today
+    assert body["by_hour"][9] == {"hour": 9, "median": 1.0, "average": 1.0}
+    assert body["by_hour"][12] == {"hour": 12, "median": 0, "average": 0.0}
+    assert body["by_hour"][14] == {"hour": 14, "median": None, "average": None}  # not started yet
+    assert body["weekly"] == [
+        {"week_start": "2026-11-30", "days": 1, "partial": True, "presses": 2,
+         "passersby": 0, "plants_target": 1, "plants_manual": 1, "change_pct": None},
+    ]
+    assert body["plants"] == {"total_target": 1, "total_manual": 1}
+
+
+def test_report_24h_without_data_today(client):
+    # Data only yesterday: today has nothing to count yet.
+    client.post("/presses", json=make_press("2026-11-30T10:00:00Z"))
+    body = client.get("/report?range=24h").json()
+    assert (body["from"], body["to"]) == ("2026-12-01", "2026-12-01")
+    assert (body["first_day"], body["days_counted"]) == (None, 0)
+    assert body["presses"]["total"] == 0
+
+
+@pytest.mark.parametrize("bad", ["1d", "24H", "1y", "7", ""])
 def test_report_rejects_other_ranges(client, bad):
     assert client.get("/report", params={"range": bad}).status_code == 422
 

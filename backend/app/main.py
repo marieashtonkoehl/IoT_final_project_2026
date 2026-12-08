@@ -555,17 +555,22 @@ def get_dashboard(range: str = "24h") -> dict:
     summary="Analytics report: averages, medians and weekly trend",
     description=(
         "Report over the last `range` local days (Europe/Madrid), today included "
-        "so far: `7d` or `30d` (default), anything else → 422.\n\n"
+        "so far: `7d` or `30d` (default), or `24h` = today only (local 00:00 until "
+        "now, one day: `from` = `to` = today; not the last 24 hours). Anything "
+        "else → 422.\n\n"
         "Days are counted from `first_day`, the first day with any data in the "
         "range, so days before the station started don't pull the averages down.\n\n"
         "- `presses`: accepted presses: total, average and median per day, best day\n"
         "- `by_hour`: per local clock hour 0–23, median and average presses in that "
-        "hour over the counted days (0 for a day without presses then)\n"
+        "hour over the counted days (0 for a day without presses then; with `24h` "
+        "median = average = the presses in that hour today, `null` for hours that "
+        "have not started yet)\n"
         "- `daily`: per day presses, passers-by, plants (target / manual), presses "
         "per 100 passers-by and the daily average of every sensor\n"
         "- `environment_averages`: average of the daily sensor averages\n"
         "- `weekly`: Monday-start weeks with presses, passers-by, plants and "
-        "`change_pct` (presses vs the week before)\n"
+        "`change_pct` (presses vs the week before; with `24h` only the current, "
+        "partial week)\n"
         "- `plants`: totals by trigger\n\n"
         "Counts are 0 when nothing was counted; averages are `null` when there "
         "is no data. No uptime numbers: station status has no history.\n\n"
@@ -574,8 +579,9 @@ def get_dashboard(range: str = "24h") -> dict:
     responses=DATABASE_DOWN_RESPONSE,
 )
 def get_report(
-    report_range: Literal["7d", "30d"] = Query(
-        analytics.DEFAULT_REPORT_RANGE, alias="range", description="7d or 30d."
+    report_range: Literal["24h", "7d", "30d"] = Query(
+        analytics.DEFAULT_REPORT_RANGE, alias="range",
+        description="24h (today since local midnight), 7d or 30d.",
     ),
 ) -> ReportOut:
     now = now_utc()
