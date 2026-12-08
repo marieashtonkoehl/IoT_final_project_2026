@@ -252,7 +252,7 @@ Example in InfluxDB line protocol (one accepted press):
 presses,station_id=deusto-ria-01,result=accepted count=1i,progress_count=7i,presses_per_plant=10i,temperature_c=17.4,humidity_pct=62.0,light_pct=71.3,pressure_hpa=1016.8,soil_moisture_pct=38.5,tvoc_ppb=120i,eco2_ppm=450i,motion_count_10min=14i 1795174925000000000
 ```
 
-Not yet defined: external air quality data (issue #47), edge AI anomaly flags (issue #48).
+Official outdoor air quality (issue #47) is kept in memory only (cache in `app/air_quality.py`, served by `GET /air-quality`), not stored in InfluxDB. Not yet defined: edge AI anomaly flags (issue #48).
 
 ## Retention and privacy
 

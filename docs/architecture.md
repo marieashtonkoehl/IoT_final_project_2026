@@ -71,7 +71,7 @@ Notes:
 | MQTT broker | Mosquitto | Station status and Pi health → back end; commands → device. Port bound to `127.0.0.1` | Docker (`compose.yaml`) |
 | Back end | FastAPI + Uvicorn, InfluxDB client, MQTT client | Receives presses and readings, applies cooldown / daily cap / presses per plant, writes to and reads from InfluxDB, subscribes to status and health, publishes commands, REST API and login for the web page | systemd service |
 | Database | InfluxDB 2, one bucket `pollinator`, retention "never" | Only database. Stores presses, readings, footfall, unlocks, Pi health, outdoor weather, settings, operator actions | Docker (`compose.yaml`) |
-| Web page | HTML / CSS / JavaScript, Apache ECharts (file kept in `frontend/`, no CDN), map library (open, #46) | Dashboard for operators and partners: login, charts, live gauges, station status, progress, map, settings, manual unlock | Files served by FastAPI (same server as the API); the page runs in the user's browser |
+| Web page | HTML / CSS / JavaScript, Apache ECharts (file kept in `frontend/`, no CDN), Leaflet 1.9.4 + OpenStreetMap tiles (Leaflet file kept in `frontend/leaflet/`, no CDN; tiles load from OSM) | Dashboard for operators and partners: login, charts, live gauges, station status, progress, map, settings, manual unlock | Files served by FastAPI (same server as the API); the page runs in the user's browser |
 
 Nothing else runs from cron. Timed sensor readings happen inside the device script.
 
@@ -189,6 +189,5 @@ Commands use QoS 1, so the device may receive the same command twice. Each comma
 
 | Topic | Options / current plan | Issue |
 |---|---|---|
-| Map library | Leaflet + OpenStreetMap (planned) | #46 |
 | Alert channel | Telegram or ntfy | #42 |
 | Edge AI | Flag suspicious press bursts (presses vs footfall), model from Lab 6. Runs in the device script or the back end | #48 |
