@@ -845,20 +845,62 @@ async function loadOps() {
   loadPi();
 }
 
+const PI_LIMITS = {
+  tempWarn: 70, tempBad: 80,                    // °C
+  diskWarn: 80, diskBad: 90,                    // % SD card used
+  loadWarn: 2,  loadBad: 4,                     // 1-min load (4 cores)
+  staleWarn: 10 * 60e3, staleBad: 20 * 60e3     // ms without a health report
+};
+
+// lvl: 1 = check soon, 2 = needs attention
+function assessDevice(pi, st, cond) {
+  const items = [], add = (lvl, text) => items.push({ lvl, text });
+  const L = PI_LIMITS;
+  if (!pi || pi.timestamp == null) {
+    add(1, "No health report from the Pi stored yet: check that the Pi status script (cron) is running.");
+  } else {
+    const age = Date.now() - new Date(pi.timestamp).getTime(), min = Math.round(age / 60e3);
+    if (age >= L.staleBad) add(2, `No health report for ${min} min: check power and Wi-Fi of the Pi.`);
+    else if (age >= L.staleWarn) add(1, `Last health report was ${min} min ago.`);
+    if (pi.cpu_temp_c >= L.tempBad) add(2, `CPU is very hot (${pi.cpu_temp_c.toFixed(0)} °C): check shade and ventilation of the enclosure.`);
+    else if (pi.cpu_temp_c >= L.tempWarn) add(1, `CPU is warm (${pi.cpu_temp_c.toFixed(0)} °C): keep an eye on it.`);
+    if (pi.disk_used_pct >= L.diskBad) add(2, `SD card ${pi.disk_used_pct.toFixed(0)} % full: free space (old logs) soon.`);
+    else if (pi.disk_used_pct >= L.diskWarn) add(1, `SD card ${pi.disk_used_pct.toFixed(0)} % full.`);
+    if (pi.cpu_load_1m >= L.loadBad) add(2, `Pi is overloaded (load ${pi.cpu_load_1m.toFixed(1)}): a program may be stuck.`);
+    else if (pi.cpu_load_1m >= L.loadWarn) add(1, `Pi is busy (load ${pi.cpu_load_1m.toFixed(1)}).`);
+  }
+  if (st && st.online === false) add(2, "The station script on the Pi is offline: presses may not be counted.");
+  if (cond && cond.soil_dry === true) add(1, "The soil at the station is dry: water the plants.");
+  const level = items.reduce((m, i) => Math.max(m, i.lvl), 0);
+  items.sort((a, b) => b.lvl - a.lvl);
+  return { level, items };
+}
+
 async function loadPi() {
   const box = $("pi-box");
   try {
-    const p = await api("GET", "/pi-status");
-    if (p.timestamp == null) { box.textContent = "No Pi health data yet."; return; }
-    const age = Date.now() - new Date(p.timestamp).getTime();
-    const old = age > 15 * 60 * 1000;          // the Pi script reports every 5 min
+    const [pi, st, cond] = await Promise.all([
+      api("GET", "/pi-status"),
+      api("GET", "/status").catch(() => null),
+      api("GET", "/conditions").catch(() => null)
+    ]);
+    const a = assessDevice(pi, st, cond), L = PI_LIMITS;
     const pill = (txt, kind) => `<span class="pill ${kind || ""}">${txt}</span>`;
-    const temp = p.cpu_temp_c, disk = p.disk_used_pct;
-    box.innerHTML = `<dl class="kv">
-      <dt>CPU temperature</dt><dd>${pill(temp.toFixed(1) + " °C", temp >= 80 ? "bad" : temp >= 70 ? "warn" : "")}</dd>
-      <dt>CPU load (1 min)</dt><dd>${p.cpu_load_1m.toFixed(2)}</dd>
-      <dt>SD card used</dt><dd>${pill(disk.toFixed(1) + " %", disk >= 90 ? "bad" : disk >= 80 ? "warn" : "")}</dd>
-      <dt>Last report</dt><dd>${new Date(p.timestamp).toLocaleTimeString()} ${old ? pill("old data", "warn") : ""}</dd></dl>`;
+    const tone = (v, warn, bad) => v >= bad ? "bad" : v >= warn ? "warn" : "";
+    let html = `<p style="margin:0 0 10px">${pill(["Device OK", "Check soon", "Needs attention"][a.level], ["", "warn", "bad"][a.level])}</p>`;
+    html += a.items.length
+      ? `<ul class="log">${a.items.map(i => `<li>${i.lvl === 2 ? "🔴" : "🟡"} ${i.text}</li>`).join("")}</ul>`
+      : `<p class="note" style="margin:0">Nothing to do right now.</p>`;
+    if (pi.timestamp != null) {
+      html += `<dl class="kv" style="margin-top:12px">
+        <dt>CPU temperature</dt><dd>${pill(pi.cpu_temp_c.toFixed(1) + " °C", tone(pi.cpu_temp_c, L.tempWarn, L.tempBad))}</dd>
+        <dt>CPU load (1 min)</dt><dd>${pill(pi.cpu_load_1m.toFixed(2), tone(pi.cpu_load_1m, L.loadWarn, L.loadBad))}</dd>
+        <dt>SD card used</dt><dd>${pill(pi.disk_used_pct.toFixed(1) + " %", tone(pi.disk_used_pct, L.diskWarn, L.diskBad))}</dd>
+        <dt>Station script</dt><dd>${st && st.online != null ? (st.online ? "online" : "offline") : "unknown"}</dd>
+        <dt>Locker</dt><dd>${st && st.locker ? st.locker : "unknown"}</dd>
+        <dt>Last report</dt><dd>${new Date(pi.timestamp).toLocaleTimeString()}</dd></dl>`;
+    }
+    box.innerHTML = html;
   } catch (e) { box.textContent = "Cannot read the Pi status: " + errText(e); }
 }
 
