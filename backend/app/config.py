@@ -118,6 +118,13 @@ class Settings:
     official_aq_station: str = "60"  # MAZARREDO, Bilbao (next to the Guggenheim)
     aq_cache_seconds: int = 1800
 
+    # Push alerts to the phones with ntfy (#42), see app/alerts.py.
+    # Empty target = alerts off. repr=False: the topic name is a secret too
+    # (anyone who knows it can read the alerts), like db_token.
+    alert_target: str = field(default="", repr=False)
+    alert_token: str = field(default="", repr=False)
+    alert_cooldown_seconds: int = 3600  # the same alert at most once per hour
+
 
 def _get_log_dir() -> Path:
     """LOG_DIR from .env. Empty = logs/ in the repo root; relative = from the repo root."""
@@ -158,6 +165,10 @@ def load_settings() -> Settings:
         official_aq_url=_get_str("OFFICIAL_AQ_URL", "https://api.euskadi.eus/air-quality"),
         official_aq_station=_get_str("OFFICIAL_AQ_STATION", "60"),
         aq_cache_seconds=_get_int("AQ_CACHE_SECONDS", 1800),
+        # No default topic: it only exists in .env (secret, see .env.example).
+        alert_target=_get_str("ALERT_TARGET", ""),
+        alert_token=_get_str("ALERT_TOKEN", ""),
+        alert_cooldown_seconds=_get_int("ALERT_COOLDOWN_SECONDS", 3600),
     )
 
 
