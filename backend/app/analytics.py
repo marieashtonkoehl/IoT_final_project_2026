@@ -29,7 +29,9 @@ from typing import Dict, List, Optional, Tuple
 from app.rules import LOCAL_TZ
 
 # ?range= of GET /report -> number of local days, today included.
-REPORT_RANGES = {"7d": 7, "30d": 30}
+# "24h" = today only (#114): the current local day from 00:00 until now, not the
+# last 24 hours, so it uses the same day logic (1 counted day, from = to = today).
+REPORT_RANGES = {"24h": 1, "7d": 7, "30d": 30}
 DEFAULT_REPORT_RANGE = "30d"
 
 # The `environment` fields averaged per day. Same list as

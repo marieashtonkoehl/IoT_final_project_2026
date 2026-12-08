@@ -576,7 +576,9 @@ class ReportPlantsOut(BaseModel):
 class ReportOut(BaseModel):
     """Answer to `GET /report`: averages, medians and trends (#44)."""
 
-    range: Literal["7d", "30d"]
+    range: Literal["24h", "7d", "30d"] = Field(
+        description="24h = today only (local 00:00 until now), 7d / 30d = the last 7 / 30 local days."
+    )
     # `from` is a Python keyword, so the field is from_ with the JSON name "from".
     from_: date = Field(alias="from", description="First day of the range (local).")
     to: date = Field(description="Last day of the range: today (local), so far.")

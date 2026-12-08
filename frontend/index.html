@@ -12,10 +12,16 @@
   - GET /conditions  { readings, pollinator_conditions, air_quality, soil_dry }
   - GET /api/dashboard?range=24h|7d|30d  ->
       { latest, presses_per_day:[{date,count}], conditions:{key:[{time,value}]} }
-  - GET /report?range=7d|30d (#44, used by the #45 charts; 24h uses 7d) ->
-      { by_hour:[{hour,median,average}],
+  - GET /report?range=24h|7d|30d (#44, used by the #45 charts and the #114 Report section; 24h = today since 00:00) ->
+      { range, from, to, first_day, days_counted,
+        presses:{total,average_per_day,median_per_day,best_day:{date,count}},
+        by_hour:[{hour,median,average}],
         daily:[{date,presses,passersby,temperature_c,humidity_pct,tvoc_ppb,eco2_ppm,...}],
+        environment_averages:{temperature_c,...},
+        weekly:[{week_start,days,partial,presses,passersby,plants_target,plants_manual,change_pct}],
         plants:{total_target,total_manual} }
+  - GET /weather (#36, #114, every 10 min) -> { temp_c, precipitation_mm, wind_kmh, weather_code, is_day,
+      observed_at, stale, attribution, attribution_url, ... } (values null until the first fetch)
   - Static map files: data/stations.geojson
   - Open with ?demo to see sample values without the backend.
 -->
@@ -85,7 +91,7 @@
   .level.fair { background:var(--fair-bg); border-color:var(--fair); } .level.fair .icon { background:var(--fair); } .level.fair .value { color:var(--fair); }
   .level.poor { background:var(--poor-bg); border-color:var(--poor); } .level.poor .icon { background:var(--poor); } .level.poor .value { color:var(--poor); }
   .level[hidden] { display:none; }
-  .level.water .icon { background:none; clip-path:none; width:auto; height:auto; font-size:2.2rem; line-height:1; }
+  .level.water .icon, .level.weather .icon { background:none; clip-path:none; width:auto; height:auto; font-size:2.2rem; line-height:1; }
   .level.water .value { font-size:1.4rem; }
 
   .status { display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; font-size:.85rem; color:var(--muted); margin:0 0 26px 4px; }
@@ -131,6 +137,31 @@
   .log li { padding:6px 0; border-bottom:1px solid var(--line); }
   #lvl-outdoor .why + .why { margin-top:4px; font-size:.78rem; }
 
+  /* #114: outdoor weather card (Open-Meteo) */
+  #lvl-weather .why + .why { margin-top:4px; }
+  #lvl-weather #wx-time, #lvl-weather #wx-stale, #lvl-weather .why:last-child { font-size:.78rem; }
+  #lvl-weather a { color:inherit; }
+  .level.weather.na .value { font-size:1.4rem; }
+  .level.stale .value, .level.stale #wx-info { color:var(--muted); }
+  .level.stale .icon { filter:grayscale(1); opacity:.6; }
+  #wx-stale { color:var(--fair); font-weight:600; }
+
+  /* #114: report section (GET /report) */
+  .subtitle { margin:-6px 0 12px; color:var(--muted); font-size:.9rem; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:12px; }
+  .tile { padding:14px 16px; }
+  .tile .name { font-size:.85rem; color:var(--muted); }
+  .tile .big { font-size:1.6rem; font-weight:700; line-height:1.2; }
+  .tile .why { font-size:.8rem; color:var(--muted); }
+  .table-wrap { overflow-x:auto; }
+  .week-table { width:100%; border-collapse:collapse; font-size:.9rem; }
+  .week-table th, .week-table td { padding:7px 8px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+  .week-table th:first-child, .week-table td:first-child { text-align:left; }
+  .week-table th { color:var(--muted); font-weight:600; font-size:.82rem; }
+  .week-table .tag { margin-left:6px; font-size:.75rem; color:var(--muted); }
+  .up { color:var(--good); font-weight:600; } .down { color:var(--poor); font-weight:600; }
+  #report-nodata { padding:40px 0; }
+
   footer { text-align:center; color:var(--muted); font-size:.85rem; margin-top:36px; }
 </style>
 </head>
@@ -172,6 +203,8 @@
         <div class="level" id="lvl-pollinators"><span class="icon" aria-hidden="true"></span><div><div class="name">Good for pollinators?</div><div class="value">–</div><div class="why"></div></div></div>
         <div class="level" id="lvl-air"><span class="icon" aria-hidden="true"></span><div><div class="name">Air quality</div><div class="value">–</div><div class="why"></div></div></div>
         <div class="level" id="lvl-outdoor"><span class="icon" aria-hidden="true"></span><div><div class="name">Outdoor air quality</div><div class="value">–</div><div class="why" id="aq-info"></div><div class="why" id="aq-disclaimer"></div></div></div>
+        <!-- #114: outdoor weather from GET /weather (Open-Meteo, CC BY 4.0: the credit link must always show) -->
+        <div class="level weather" id="lvl-weather"><span class="icon" aria-hidden="true">⛅</span><div><div class="name">Weather outside</div><div class="value">–</div><div class="why" id="wx-reason" hidden></div><div class="why" id="wx-info"></div><div class="why" id="wx-time"></div><div class="why" id="wx-stale" hidden>Weather not updated for over 1 h</div><div class="why"><a id="wx-credit" href="https://open-meteo.com/" target="_blank" rel="noopener">Weather data by Open-Meteo.com</a></div></div></div>
         <div class="level fair water" id="lvl-water" role="status" hidden><span class="icon" aria-hidden="true">💧</span><div><div class="name">Soil moisture</div><div class="value">Please water the plants</div><div class="why">The soil at the station is dry.</div></div></div>
       </div>
     </div>
@@ -189,6 +222,32 @@
         <div class="chart-box tall" id="presses-chart"></div>
         <div class="nodata" id="presses-nodata">No sightings in this period yet. Press the button on the station!</div>
       </div>
+    </section>
+
+    <!-- #114: analytics report (GET /report, #44), same answer as the #45 charts -->
+    <section aria-labelledby="h-report">
+      <h2 id="h-report">Report</h2>
+      <p class="subtitle" id="report-sub">–</p>
+      <div id="report-body">
+        <div class="tiles" id="report-tiles"></div>
+        <p class="note" id="report-weeks-off" style="margin:-2px 0 12px" hidden>Weekly trend: choose 7 d or 30 d.</p>
+        <div class="charts">
+          <div class="card wide" id="report-weeks-card">
+            <div class="card-title">Weekly trend</div>
+            <div class="table-wrap"><table class="week-table">
+              <thead><tr><th>Week</th><th>Presses</th><th>Change</th><th>Passers-by</th><th>Plants</th></tr></thead>
+              <tbody id="report-weeks"></tbody>
+            </table></div>
+            <p class="note">Change: presses vs the week before, only between two full weeks (Monday to Sunday). Plants: earned by presses + manual unlocks.</p>
+          </div>
+          <div class="card wide">
+            <div class="card-title">Environment averages</div>
+            <dl class="kv" id="report-env" style="margin-top:10px"></dl>
+            <p class="note">Average of the daily averages (every day weighs the same).</p>
+          </div>
+        </div>
+      </div>
+      <div class="nodata card" id="report-nodata">No data in this period yet</div>
     </section>
 
     <section aria-labelledby="h-gauges">
@@ -210,6 +269,7 @@
       <div class="card wide">
         <div class="chart-box" id="hours-chart"></div>
         <div class="nodata" id="hours-nodata">No sightings in this period yet.</div>
+        <p class="note" id="hours-note"></p>
       </div>
     </section>
 
@@ -291,6 +351,21 @@
 <script>
 const API_URL = "/api/dashboard", CONDITIONS_URL = "/conditions", STATUS_URL = "/status";
 const REPORT_URL = "/report";   // #44: by_hour, daily (presses, passers-by, sensor averages), plants
+const WEATHER_URL = "/weather"; // #36: outdoor weather from Open-Meteo (cached by the back end)
+const WEATHER_REFRESH_MS = 10 * 60 * 1000;   // #114: the back end fetches it every 15 min
+// #114: "Weather outside" level = how good the weather is for pollinators to fly (weatherLevel()).
+// Sources:
+// - "A review of short-term weather impacts on honey production" (PubMed 39643781): bees generally
+//   fly between 10 and 40 °C, best between 20 and 30 °C; wind can reduce foraging.
+// - Vicens & Bosch 2000, Environmental Entomology 29(3): honeybees active from 12-14 °C,
+//   mason bees from 10-12 °C.
+// - University of Maine Cooperative Extension, Honeybee Flight Activity Index: rain and wind
+//   above 15 mph (~24 km/h) can stop foraging.
+// The "good" edges (15 °C, 15 km/h) are our own choice between those values.
+const WEATHER_MIN_TEMP_C = 10;      // below: poor (too cold for most bees)
+const WEATHER_GOOD_TEMP_C = 15;     // from here (calm, clear or partly cloudy): good
+const WEATHER_GOOD_WIND_KMH = 15;   // below: calm enough for good
+const WEATHER_MAX_WIND_KMH = 24;    // from here: poor (too windy)
 let TARGET = 10;                          // sightings per plant (= number of LEDs)
 const GAUGE_REFRESH_MS = 10000, STALE_AFTER_MS = 120000;
 const DEMO = new URLSearchParams(location.search).has("demo");
@@ -321,6 +396,10 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
 const ax = () => ({ axisLabel:{ color:css("--muted") }, axisLine:{ lineStyle:{ color:css("--line") } } });
 const grid = () => ({ splitLine:{ lineStyle:{ color:css("--line") } } });
+// #114: a number with its unit; null / missing -> "–" (never 0)
+const fmt = (v, unit, digits = 0) => v == null || isNaN(v) ? "–" : Number(v).toFixed(digits) + (unit ? " " + unit : "");
+// "2026-12-01" (a local day from the back end) -> "1 Dec"
+const dayLabel = d => new Date(d + "T00:00:00Z").toLocaleDateString("en-GB", { day:"numeric", month:"short", timeZone:"UTC" });
 // show the chart, or its "no data" message
 function toggle(chartId, nodataId, has) {
   $(nodataId).style.display = has ? "none" : "block";
@@ -484,19 +563,35 @@ function renderPassersby(passList, pressList) {
 }
 
 // #45: presses by hour of day (0-23, missing hours count as 0)
-function renderHours(list) {
+// #114: rows are { hour, count (= average), median }; null (e.g. an hour of today
+// that has not started yet) -> no bar / no dot.
+// The median is often 0 (on most days nobody pressed at that hour): as a bar it
+// had height 0 and was invisible, so it is a line with dots that also show at 0.
+// oneDay (24 h view = today): median = average, so one series "Today".
+function renderHours(list, oneDay) {
   const rows = list || [];
-  if (!toggle("hours-chart", "hours-nodata", rows.length > 0)) return;
-  const byHour = Object.fromEntries(rows.map(r => [Number(r.hour), Number(r.count || 0)]));
+  if (!toggle("hours-chart", "hours-nodata", rows.length > 0)) { $("hours-note").textContent = ""; return; }
+  const byHour = Object.fromEntries(rows.map(r => [Number(r.hour), r]));
   const hours = [...Array(24).keys()];
+  const val = (h, k) => byHour[h] && byHour[h][k] != null ? Number(byHour[h][k]) : null;
+  const bars = { name:oneDay ? "Today" : "average", type:"bar", barMaxWidth:oneDay ? 22 : 16, data:hours.map(h => val(h, "count")),
+                 itemStyle:{ color:css("--pollen"), borderRadius:[6,6,0,0] } };
+  const median = { name:"median", type:"line", data:hours.map(h => val(h, "median")), z:3, clip:false,
+                   showSymbol:true, symbol:"circle", symbolSize:8, connectNulls:false,
+                   lineStyle:{ width:2, color:css("--meadow") },
+                   itemStyle:{ color:css("--meadow"), borderColor:css("--panel"), borderWidth:1.5 } };
   hoursChart.resize();
-  hoursChart.setOption({
-    tooltip:{ trigger:"axis" }, textStyle:{ color:css("--ink") }, grid:{ left:36, right:12, top:14, bottom:26 },
+  hoursChart.setOption({   // true: replace, the number of series changes with the range
+    tooltip:{ trigger:"axis", valueFormatter:v => v == null ? "–" : v },
+    textStyle:{ color:css("--ink") },
+    legend:{ top:0, textStyle:{ color:css("--muted") } },
+    grid:{ left:36, right:12, top:34, bottom:26 },
     xAxis:{ type:"category", data:hours.map(h => h + ":00"), ...ax() },
-    yAxis:{ type:"value", minInterval:1, axisLabel:{ color:css("--muted") }, ...grid() },
-    series:[{ name:"Sightings", type:"bar", barMaxWidth:22, data:hours.map(h => byHour[h] || 0),
-              itemStyle:{ color:css("--pollen"), borderRadius:[6,6,0,0] } }]
-  });
+    yAxis:{ type:"value", min:0, minInterval:oneDay ? 1 : null, axisLabel:{ color:css("--muted") }, ...grid() },
+    series:oneDay ? [bars] : [bars, median]
+  }, true);
+  $("hours-note").textContent = oneDay ? "Presses in each clock hour today."
+    : "Median = a typical day. 0 means on most days nobody pressed at that hour.";
 }
 
 // #45: presses vs temperature / humidity / TVOC / eCO2 (one dot per day)
@@ -559,26 +654,115 @@ function buildDemoData(range) {
   return {
     latest, conditions, hourly, presses_per_day:presses,
     passersby_per_day:presses.map(p => ({ date:p.date, count:p.count * 8 + Math.round(Math.random() * 40) })),
-    presses_by_hour:[...Array(13).keys()].map(i => ({ hour:i + 8, count:Math.round(Math.random() * 9) })),
+    report:buildDemoReport(range),   // also gives the "When do people press?" chart (by_hour)
     levels:{ pollinators:{ level:"good" }, air:{ level:"fair" } }
   };
 }
 
-// ---- #45 charts from GET /report (range 7d or 30d; 24h shows the last 7 days) ----
+// #114: a sample GET /report answer (same shape as ReportOut; 24h = today only).
+// Presses are made per day and clock hour, sparse like at the real station, so
+// the median per hour is 0 in most hours (as on the Pi).
+function buildDemoReport(range) {
+  const n = range === "30d" ? 30 : range === "7d" ? 7 : 1, today = new Date(), nowHour = today.getHours(), daily = [], perHour = [];
+  const iso = d => d.toISOString().slice(0, 10);
+  const median = v => { const s = [...v].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+  for (let i = n - 1; i >= 0; i--) {
+    // busy around midday and late afternoon; hours of today that have not started yet are left out (null)
+    const hours = [...Array(24).keys()].map(h => i === 0 && h > nowHour ? null
+      : h >= 9 && h <= 20 && Math.random() < (h === 13 || h === 18 ? 0.7 : 0.3) ? 1 + Math.floor(Math.random() * 3) : 0);
+    perHour.push(hours);
+    const presses = hours.reduce((a, b) => a + (b || 0), 0), t = Math.floor(presses / 10);
+    daily.push({ date:iso(new Date(today - i * 864e5)), presses, passersby:presses * 8 + Math.round(Math.random() * 40),
+                 plants_target:t, plants_manual:Math.random() < 0.15 ? 1 : 0 });
+  }
+  const by_hour = [...Array(24).keys()].map(h => {
+    const v = perHour.map(d => d[h]).filter(x => x != null);
+    return { hour:h, median:v.length ? median(v) : null, average:v.length ? +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(1) : null };
+  });
+  const counts = daily.map(d => d.presses), total = counts.reduce((a, b) => a + b, 0);
+  const best = daily.reduce((b, d) => d.presses > b.presses ? d : b, daily[0]);
+  const weeks = [];   // Monday-to-Sunday weeks, oldest first
+  for (const d of daily) {
+    const dt = new Date(d.date + "T00:00:00Z"), monday = iso(new Date(dt - ((dt.getUTCDay() + 6) % 7) * 864e5));
+    let w = weeks[weeks.length - 1];
+    if (!w || w.week_start !== monday) weeks.push(w = { week_start:monday, days:0, presses:0, passersby:0, plants_target:0, plants_manual:0 });
+    w.days++; w.presses += d.presses; w.passersby += d.passersby; w.plants_target += d.plants_target; w.plants_manual += d.plants_manual;
+  }
+  weeks.forEach((w, i) => {
+    const prev = weeks[i - 1];
+    w.partial = w.days < 7;
+    w.change_pct = prev && !w.partial && !prev.partial && prev.presses > 0 ? +((w.presses - prev.presses) / prev.presses * 100).toFixed(1) : null;
+  });
+  return {
+    range, from:daily[0].date, to:daily[n - 1].date, first_day:daily[0].date, days_counted:n,
+    presses:{ total, average_per_day:+(total / n).toFixed(1), median_per_day:median(counts),
+              best_day:total > 0 ? { date:best.date, count:best.presses } : null },
+    by_hour, daily, weekly:weeks,
+    // soil_moisture_pct null on purpose: shows "–" (no reading)
+    environment_averages:{ temperature_c:17.4, humidity_pct:68.2, light_pct:41.5, pressure_hpa:1016.3, soil_moisture_pct:null, tvoc_ppb:87.0, eco2_ppm:512.0 },
+    plants:{ total_target:weeks.reduce((a, w) => a + w.plants_target, 0), total_manual:weeks.reduce((a, w) => a + w.plants_manual, 0) }
+  };
+}
+
+// #114: the Report section from one GET /report answer (null = request failed)
+function renderReport(r, range) {
+  const today = range === "24h";   // /report?range=24h = today since local midnight
+  let sub = today ? "Today (since 00:00)" : `Last ${range === "30d" ? 30 : 7} days`;
+  if (!today && r && r.from && r.to) sub += ` · ${dayLabel(r.from)} – ${dayLabel(r.to)}`;
+  if (!today && r && r.first_day && r.first_day !== r.from) sub += ` · counted from ${dayLabel(r.first_day)}`;
+  $("report-sub").textContent = sub;
+  // one day has no weekly trend: no weekly card, a one-line note under the tiles
+  $("report-weeks-card").hidden = today;
+  $("report-weeks-off").hidden = !today;
+  if (!toggle("report-body", "report-nodata", !!(r && r.first_day && r.days_counted > 0))) return;
+
+  // [name, value, small text, only for several days]: per-day statistics mean nothing for one day
+  const p = r.presses || {}, pl = r.plants || {}, best = p.best_day;
+  const tiles = [
+    [today ? "Sightings today" : "Sightings", fmt(p.total), "", false],
+    ["Average per day", fmt(p.average_per_day, "", 1), "", true],
+    ["Median per day", fmt(p.median_per_day, "", 1), "half the days had fewer, half more", true],
+    ["Best day", best ? fmt(best.count) : "–", best ? dayLabel(best.date) : "", true],
+    ["Plants earned by presses", fmt(pl.total_target), "", false],
+    ["Manual unlocks", fmt(pl.total_manual), "", false],
+    ["Days counted", fmt(r.days_counted), "", true]
+  ].filter(t => !(today && t[3]));
+  $("report-tiles").innerHTML = tiles.map(([name, value, why]) =>
+    `<div class="card tile"><div class="name">${name}</div><div class="big">${value}</div>${why ? `<div class="why">${why}</div>` : ""}</div>`).join("");
+
+  // weekly trend: change in presses vs the week before (up = good, down = bad)
+  const change = c => c == null ? "–"
+    : `<span class="${c > 0 ? "up" : c < 0 ? "down" : ""}">${c > 0 ? "+" : c < 0 ? "−" : ""}${Math.abs(c).toFixed(0)} %</span>`;
+  const weeks = r.weekly || [];
+  $("report-weeks").innerHTML = weeks.length ? weeks.map(w => `<tr>
+      <td>week of ${dayLabel(w.week_start)}${w.partial ? `<span class="tag">partial week</span>` : ""}</td>
+      <td>${fmt(w.presses)}</td><td>${change(w.change_pct)}</td><td>${fmt(w.passersby)}</td>
+      <td>${fmt(w.plants_target)} + ${fmt(w.plants_manual)}</td></tr>`).join("")
+    : `<tr><td colspan="5">–</td></tr>`;
+
+  const env = r.environment_averages || {};
+  $("report-env").innerHTML = SENSORS.map(s => `<dt>${s.label}</dt><dd>${fmt(env[s.key], s.unit, s.dec)}</dd>`).join("");
+}
+
+// average and median presses in each clock hour over the counted days (empty if no presses)
+const hoursFromReport = r => (r.daily || []).some(d => d.presses > 0)
+  ? (r.by_hour || []).map(h => ({ hour:h.hour, count:h.average, median:h.median })) : [];
+
+// ---- #45 charts from GET /report for the selected range (#114: 24h = today since 00:00) ----
+// Requests: the selected range + 30d for "plants planted (last 30 days)"; with 30d only one.
 async function loadReport(range) {
   try {
     const r30 = await getJson(`${REPORT_URL}?range=30d`);
-    const r = range === "30d" ? r30 : await getJson(`${REPORT_URL}?range=7d`);
+    const r = range === "30d" ? r30 : await getJson(`${REPORT_URL}?range=${encodeURIComponent(range)}`);
     const daily = r.daily || [];
     renderPassersby(daily.map(d => ({ date:d.date, count:d.passersby })),
                     daily.map(d => ({ date:d.date, count:d.presses })));
-    // average presses in each clock hour over the counted days
-    const hasPresses = daily.some(d => d.presses > 0);
-    renderHours(hasPresses ? (r.by_hour || []).map(h => ({ hour:h.hour, count:h.average })) : []);
+    renderHours(hoursFromReport(r), range === "24h");
     renderCompare(daily.map(d => ({ ...d, time:d.date })));   // one dot per day
+    renderReport(r, range);   // #114: same answer, no extra request
     plantsPlanted = r30.plants ? r30.plants.total_target + r30.plants.total_manual : null;
   } catch (e) {
-    renderPassersby([], []); renderHours([]); renderCompare([]);
+    renderPassersby([], []); renderHours([]); renderCompare([]); renderReport(null, range);
     plantsPlanted = null;
   }
   $("planted").textContent = plantsPlanted != null ? plantsPlanted : "–";
@@ -602,7 +786,8 @@ async function loadDashboard(range, onlyGauges) {
     if (!onlyGauges) {
       renderLeds({ count:7, presses_per_plant:10, presses_today:3, plants_planted:2, last_press:new Date().toISOString() });
       renderPresses(d.presses_per_day); renderPassersby(d.passersby_per_day, d.presses_per_day);
-      renderHours(d.presses_by_hour); renderCompare(d.hourly); renderConditions(d.conditions);
+      renderHours(hoursFromReport(d.report), range === "24h"); renderCompare(d.hourly); renderConditions(d.conditions);
+      renderReport(d.report, range);
     }
     showStationState({ online: true, locker: "locked" });
     setSource("Demo data (?demo)", "warn");
@@ -682,6 +867,96 @@ async function loadAir() {
   const pol = KEY_POLLUTANTS.filter(k => k in (d.pollutants || {})).map(k => `${k} ${d.pollutants[k]} µg/m³`).join(" · ");
   $("aq-info").textContent = [d.station, when && "measured " + when, pol, d.stale ? "(older value)" : ""].filter(Boolean).join(" · ");
   $("aq-disclaimer").textContent = d.disclaimer || "";
+}
+
+// ---- #114: outdoor weather (public, GET /weather, Open-Meteo via the back end) ----
+// WMO weather codes as used by Open-Meteo (https://open-meteo.com/en/docs, "WMO Weather interpretation codes")
+const WMO = {
+  0:"Clear sky", 1:"Mainly clear", 2:"Partly cloudy", 3:"Overcast", 45:"Fog", 48:"Fog",
+  51:"Drizzle", 53:"Drizzle", 55:"Drizzle", 56:"Freezing drizzle", 57:"Freezing drizzle",
+  61:"Light rain", 63:"Moderate rain", 65:"Heavy rain", 66:"Freezing rain", 67:"Freezing rain",
+  71:"Snow", 73:"Snow", 75:"Snow", 77:"Snow grains",
+  80:"Rain showers", 81:"Rain showers", 82:"Rain showers", 85:"Snow showers", 86:"Snow showers",
+  95:"Thunderstorm", 96:"Thunderstorm with hail", 97:"Heavy thunderstorm", 99:"Thunderstorm with hail"
+};
+const wmoText = code => code == null ? "" : WMO[code] || `Code ${code}`;
+function wmoIcon(code, isDay) {
+  if (code == null) return "⛅";
+  if (code <= 1) return isDay === false ? "🌙" : "☀️";
+  if (code === 2) return isDay === false ? "☁️" : "⛅";
+  if (code === 3) return "☁️";
+  if (code === 45 || code === 48) return "🌫️";
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return "❄️";
+  if (code >= 95) return "⛈️";
+  return "🌧️";   // drizzle, rain, showers
+}
+
+// Weather for pollinators to fly (thresholds and sources at the top of the script).
+// -> { level: "good" | "fair" | "poor" | null, reason }. null = neutral card: no data, old
+// values (stale) or night.
+function weatherLevel(w) {
+  const has = !!w && [w.temp_c, w.precipitation_mm, w.wind_kmh, w.weather_code].some(v => v != null);
+  if (!has || w.stale) return { level:null, reason:"" };
+  if (w.is_day === false) return { level:null, reason:"Night: pollinators are resting" };
+  const code = w.weather_code, t = w.temp_c, wind = w.wind_kmh;
+  const wet = (w.precipitation_mm != null && w.precipitation_mm > 0) || (code != null && code >= 51 && code <= 99);
+  if (wet) {
+    if (code >= 95) return { level:"poor", reason:"Thunderstorm: pollinators stay in" };
+    if ((code >= 71 && code <= 77) || code === 85 || code === 86) return { level:"poor", reason:"Snow keeps pollinators in" };
+    return { level:"poor", reason:"Rain keeps most pollinators in" };
+  }
+  if (t != null && t < WEATHER_MIN_TEMP_C) return { level:"poor", reason:`Too cold for most bees (below ${WEATHER_MIN_TEMP_C} °C)` };
+  if (wind != null && wind >= WEATHER_MAX_WIND_KMH) return { level:"poor", reason:"Too windy for bees" };
+  if (t != null && t >= WEATHER_GOOD_TEMP_C && wind != null && wind < WEATHER_GOOD_WIND_KMH && code != null && code <= 2)
+    return { level:"good", reason:"Warm, dry and calm: good flying weather" };
+  // fair: name what keeps it from good
+  if (wind != null && wind >= WEATHER_GOOD_WIND_KMH) return { level:"fair", reason:"Breezy: some pollinators may be out" };
+  if (t != null && t < WEATHER_GOOD_TEMP_C) return { level:"fair", reason:"Cool: some pollinators may be out" };
+  if (code != null && code > 2) return { level:"fair", reason:"Cloudy: some pollinators may be out" };
+  return { level:"fair", reason:"Some pollinators may be out" };
+}
+
+async function loadWeather() {
+  let w;
+  try {
+    w = DEMO ? { temp_c:13.2, precipitation_mm:0.3, wind_kmh:11.5, weather_code:61, is_day:true,
+                 observed_at:new Date(Date.now() - 7 * 60e3).toISOString(), stale:false,
+                 attribution:"Weather data by Open-Meteo.com", attribution_url:"https://open-meteo.com/" }
+             : await getJson(WEATHER_URL);
+  } catch (e) { w = null; }   // no banner: the weather is extra information
+  renderWeather(w);
+}
+
+// w = GET /weather answer, or null if it failed
+function renderWeather(w) {
+  const box = $("lvl-weather");
+  const credit = $("wx-credit");   // always shown (CC BY 4.0), text and link from the answer when there is one
+  if (w && w.attribution) credit.textContent = w.attribution;
+  if (w && /^https?:\/\//.test(w.attribution_url || "")) credit.href = w.attribution_url;
+
+  // nothing fetched yet (e.g. WEATHER_ENABLED=false) -> all values null
+  const has = !!w && [w.temp_c, w.precipitation_mm, w.wind_kmh, w.weather_code].some(v => v != null);
+  // same good / fair / poor classes as the other .level cards; neutral when stale, at night or without data
+  const lv = weatherLevel(w);
+  box.className = "level weather" + (lv.level ? " " + lv.level : "") + (!has ? " na stale" : w.stale ? " stale" : "");
+  $("wx-reason").textContent = lv.reason;
+  $("wx-reason").hidden = !lv.reason;
+  $("wx-stale").hidden = !(has && w.stale);
+  box.querySelector(".icon").textContent = has ? wmoIcon(w.weather_code, w.is_day) : "⛅";
+  if (!has) {
+    box.querySelector(".value").textContent = "Weather not available";
+    $("wx-info").textContent = ""; $("wx-time").textContent = "";
+    return;
+  }
+  box.querySelector(".value").textContent = fmt(w.temp_c, "°C", 1);
+  $("wx-info").textContent = [wmoText(w.weather_code), "precipitation " + fmt(w.precipitation_mm, "mm", 1),
+                              "wind " + fmt(w.wind_kmh, "km/h", 1)].filter(Boolean).join(" · ");
+  // local time of the station (Europe/Madrid); the weekday too when it is not from today
+  const t = w.observed_at ? new Date(w.observed_at) : null, tz = "Europe/Madrid";
+  if (t && !isNaN(t)) {
+    const sameDay = t.toLocaleDateString("en-GB", { timeZone:tz }) === new Date().toLocaleDateString("en-GB", { timeZone:tz });
+    $("wx-time").textContent = "Observed " + t.toLocaleString([], { timeZone:tz, hour:"2-digit", minute:"2-digit", hourCycle:"h23", ...(sameDay ? {} : { weekday:"short" }) });
+  } else $("wx-time").textContent = "";
 }
 
 // ---- second screen: Map (#46) ----
@@ -994,6 +1269,8 @@ initContainers();
 loadDashboard(currentRange, false);
 loadAir();
 setInterval(loadAir, 10 * 60 * 1000);   // the back end caches it for 30 min
+loadWeather();
+setInterval(loadWeather, WEATHER_REFRESH_MS);   // #114: not every 10 s, the back end refreshes every 15 min
 setInterval(() => loadDashboard(currentRange, true), GAUGE_REFRESH_MS);
 </script>
 </body>

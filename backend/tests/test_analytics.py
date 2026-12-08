@@ -57,6 +57,36 @@ def test_window_uses_the_local_date_just_after_midnight():
     assert to_date == date(2026, 12, 2)
 
 
+def test_24h_window_is_today_only():
+    # #114: "24h" = 1 local day: from = to = today, start = local midnight.
+    assert analytics.REPORT_RANGES["24h"] == 1
+    from_date, to_date, start = analytics.report_window(utc("2026-12-01T12:00:00Z"), 1)
+    assert from_date == to_date == date(2026, 12, 1)
+    assert start == utc("2026-11-30T23:00:00Z")
+
+
+def test_24h_window_just_after_local_midnight():
+    # 23:30Z on 1 Dec is 00:30 on 2 Dec in Madrid: today is already 2 Dec.
+    from_date, to_date, start = analytics.report_window(utc("2026-12-01T23:30:00Z"), 1)
+    assert from_date == to_date == date(2026, 12, 2)
+    assert start == utc("2026-12-01T23:00:00Z")
+
+
+def test_24h_window_at_the_summer_time_changes():
+    # Sun 29 Mar 2026: clocks go 02:00 CET -> 03:00 CEST. Midnight was still CET.
+    from_date, to_date, start = analytics.report_window(utc("2026-03-29T12:00:00Z"), 1)
+    assert from_date == to_date == date(2026, 3, 29)
+    assert start == utc("2026-03-28T23:00:00Z")
+    # The day after: 00:30 CEST on 30 Mar, midnight is UTC+2 now.
+    from_date, _, start = analytics.report_window(utc("2026-03-29T22:30:00Z"), 1)
+    assert from_date == date(2026, 3, 30)
+    assert start == utc("2026-03-29T22:00:00Z")
+    # Sun 25 Oct 2026: 03:00 CEST -> 02:00 CET. Midnight was still CEST.
+    from_date, _, start = analytics.report_window(utc("2026-10-25T12:00:00Z"), 1)
+    assert from_date == date(2026, 10, 25)
+    assert start == utc("2026-10-24T22:00:00Z")
+
+
 def test_environment_fields_match_storage():
     assert analytics.ENVIRONMENT_FIELDS == storage.ENVIRONMENT_FIELDS
 
@@ -316,3 +346,69 @@ def test_weekly_plants_target_and_manual_are_counted_separately():
     week = body["weekly"][0]
     assert (week["plants_target"], week["plants_manual"]) == (3, 3)
     assert "plants" not in week
+
+
+# range=24h: today only (#114)
+
+
+def test_24h_report_counts_only_today():
+    # Now Thu 3 Dec 21:00 local. Presses yesterday are left out; today 09:00 (2)
+    # and 17:00 (3) local. One counted day, one partial week.
+    body = report(
+        "2026-12-03T20:00:00Z",
+        "24h",
+        presses_hourly=presses(
+            ("2026-12-02T10:00:00Z", 9),  # yesterday
+            ("2026-12-03T08:00:00Z", 2),
+            ("2026-12-03T16:00:00Z", 3),
+        ),
+        footfall_rows=footfall(("2026-12-02T23:00:00Z", 40)),  # local midnight of 3 Dec
+    )
+    assert body["range"] == "24h"
+    assert body["from"] == body["to"] == body["first_day"] == date(2026, 12, 3)
+    assert body["days_counted"] == 1
+    assert body["presses"] == {
+        "total": 5,
+        "average_per_day": 5.0,
+        "median_per_day": 5,
+        "best_day": {"date": date(2026, 12, 3), "count": 5},
+    }
+    assert [d["passersby"] for d in body["daily"]] == [40]
+    # one day: median = average = the presses in that hour today
+    assert body["by_hour"][9] == {"hour": 9, "median": 2, "average": 2.0}
+    assert body["by_hour"][17] == {"hour": 17, "median": 3, "average": 3.0}
+    assert body["by_hour"][10] == {"hour": 10, "median": 0, "average": 0.0}
+    assert body["by_hour"][22] == {"hour": 22, "median": None, "average": None}  # not yet
+    assert [(w["week_start"], w["days"], w["partial"], w["change_pct"]) for w in body["weekly"]] == [
+        (date(2026, 11, 30), 1, True, None)
+    ]
+
+
+def test_24h_report_right_after_local_midnight():
+    # 00:30 local on 2 Dec: the presses of 1 Dec (23:00 local) are yesterday.
+    body = report(
+        "2026-12-01T23:30:00Z",
+        "24h",
+        presses_hourly=presses(("2026-12-01T22:00:00Z", 4), ("2026-12-01T23:00:00Z", 1)),
+    )
+    assert body["from"] == body["to"] == date(2026, 12, 2)
+    assert body["presses"]["total"] == 1
+    assert body["by_hour"][0] == {"hour": 0, "median": 1, "average": 1.0}
+    assert body["by_hour"][1]["median"] is None  # 01:00 has not started yet
+
+
+def test_24h_report_on_the_day_the_clock_goes_back():
+    # Sun 25 Oct 2026, now 12:00 CET. 02:00 happened twice: both count for hour 2.
+    body = report(
+        "2026-10-25T11:00:00Z",
+        "24h",
+        presses_hourly=presses(
+            ("2026-10-24T21:00:00Z", 7),  # 23:00 CEST on 24 Oct: yesterday
+            ("2026-10-24T22:00:00Z", 1),  # 00:00 CEST on 25 Oct
+            ("2026-10-25T00:00:00Z", 1),  # 02:00 CEST
+            ("2026-10-25T01:00:00Z", 1),  # 02:00 CET
+        ),
+    )
+    assert body["from"] == body["to"] == date(2026, 10, 25)
+    assert body["presses"]["total"] == 3
+    assert body["by_hour"][2] == {"hour": 2, "median": 2, "average": 2.0}
