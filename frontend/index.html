@@ -654,12 +654,13 @@ async function loadDashboard(range, onlyGauges) {
 
 // ---- official outdoor air quality (public, GET /air-quality) ----
 function aqClass(level) {
-  const s = String(level || "").toLowerCase();
-  if (s.startsWith("muy buena") || s.startsWith("buena")) return "good";
-  if (s.startsWith("regular") || s.startsWith("admisible")) return "fair";
-  if (s.startsWith("mala") || s.startsWith("muy mala") || s.startsWith("extremadamente")) return "poor";
+  const s = String(level || "").toLowerCase().trim();
+  if (/^(muy )?buen[oa]/.test(s)) return "good";
+  if (/^(regular|admisible)/.test(s)) return "fair";
+  if (/^(muy |extremadamente )?mal[oa]/.test(s)) return "poor";
   return "";
 }
+
 async function loadAir() {
   const box = $("lvl-outdoor");
   let d;
