@@ -25,7 +25,7 @@ from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Res
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import air_quality, analytics, auth, logging_setup, mqtt, rules, storage, weather
+from app import air_quality, alerts, analytics, auth, logging_setup, mqtt, rules, storage, weather
 from app.config import REPO_ROOT, settings
 from app.models import (
     AirQualityOut,
@@ -79,6 +79,7 @@ async def lifespan(app: FastAPI):
     auth.check_login_config()  # ERROR in the log if nobody can log in
     mqtt.start()
     weather.start()
+    alerts.log_config()  # INFO: alerts on or off (#42)
     yield
     weather.stop()
     mqtt.stop()
@@ -397,6 +398,14 @@ def post_press(press: PressIn) -> PressOut:
             # A `rewards` point for every unlock command SENT (#41), so none
             # when the broker is down (no unlock happened). count is the full
             # count of the round that just ended (e.g. 10 of 10).
+            # Alert (#42): nice for the demo. Own key per plant, so the
+            # cooldown never hides one.
+            alerts.send_alert(
+                f"plant-{press.timestamp.isoformat()}",
+                "Plant earned!",
+                f"{count} presses: the locker opens.",
+                tags="bee,tada",
+            )
             try:
                 storage.save_reward(station_id, "target", count, round_target)
             except storage.StorageUnavailable as error:
@@ -411,6 +420,15 @@ def post_press(press: PressIn) -> PressOut:
             log.error(
                 "Plant earned but unlock not sent: broker not connected. "
                 "Use the manual unlock on the web page."
+            )
+            # Alert (#42): an operator has to open the cupboard by hand. ntfy
+            # goes over HTTPS, not MQTT, so it still arrives with the broker down.
+            alerts.send_alert(
+                f"unlock-failed-{press.timestamp.isoformat()}",
+                "Unlock failed!",
+                "Plant earned, but the broker is down: use the manual unlock on the web page.",
+                priority="high",
+                tags="rotating_light",
             )
         # New round: its target is the CURRENT setting. A presses_per_plant
         # changed during the round that just ended becomes active here, and
@@ -445,6 +463,19 @@ def post_reading(reading: ReadingIn) -> ReadingOut:
     check_not_in_future(reading.timestamp)
 
     storage.save_reading(reading)
+
+    # Alert (#42) when the soil gets dry. Same rule as the icon on the web
+    # page (#43), so the phone and the page always agree. No soil value
+    # (None) = nothing changes.
+    dry = soil_is_dry(reading.soil_moisture_pct, settings.soil_dry_pct)
+    if dry is not None:
+        alerts.on_state(
+            "soil_dry",
+            dry,
+            "Please water the plants",
+            f"Soil moisture {reading.soil_moisture_pct:.0f} % (limit {settings.soil_dry_pct} %).",
+            tags="seedling",
+        )
 
     return ReadingOut(status="received")
 

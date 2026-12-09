@@ -29,7 +29,7 @@ from typing import Optional, Type, TypeVar
 import paho.mqtt.client as paho
 from pydantic import ValidationError
 
-from app import rules, storage
+from app import alerts, rules, storage
 from app.config import settings
 from app.models import PiHealthIn, StationMessage, StationStatusIn
 
@@ -238,6 +238,15 @@ def _handle_status(payload: bytes) -> None:
         )
     log.info("MQTT: station status online=%s locker=%s", status.online, locker)
 
+    # Alert (#42) when the device script goes offline (usually its last will).
+    alerts.on_state(
+        "station_offline",
+        not status.online,
+        "Station offline",
+        f"The device script of {settings.station_id} is offline.",
+        priority="high",
+        tags="rotating_light",
+    )
     if resend:
         resend_led()
 
@@ -246,6 +255,21 @@ def _handle_pi_health(payload: bytes) -> None:
     health = _parse(PiHealthIn, topic("pi_health"), payload)
     if health is None:
         return
+    # Alerts (#42), before saving: they also work while InfluxDB is down.
+    alerts.on_state(
+        "pi_hot",
+        health.cpu_temp_c >= alerts.PI_HOT_C,
+        "Pi too hot",
+        f"CPU temperature {health.cpu_temp_c:.0f} C (limit {alerts.PI_HOT_C} C).",
+        tags="fire",
+    )
+    alerts.on_state(
+        "disk_full",
+        health.disk_used_pct >= alerts.DISK_FULL_PCT,
+        "Pi disk almost full",
+        f"Disk {health.disk_used_pct:.0f} % used (limit {alerts.DISK_FULL_PCT} %).",
+        tags="floppy_disk",
+    )
     try:
         storage.save_pi_health(health)
     except storage.StorageUnavailable as error:
