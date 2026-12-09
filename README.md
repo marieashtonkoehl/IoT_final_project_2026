@@ -90,7 +90,7 @@ All parts plug into the Grove Base HAT on the Pi.
 | Sensor | Soil moisture | Analogue (A2, HAT ADC) | Moisture of the planting bed → "please water" reminder |
 | Sensor | SGP30 (VOC + eCO2) | I2C, address 0x58 | Air conditions at each press: TVOC and estimated CO2. Indoor air-quality sensor, so outdoor values are indicative |
 | Actuator | LED bar v2.0 | Digital (D18) | Progress towards the next plant |
-| Actuator | Servo latch | PWM (GPIO12) | Unlocks the plant locker; locks again after 60 s |
+| Actuator | Servo latch | PWM (GPIO12) | Unlocks the plant locker; locks again after `LATCH_RELOCK_SECONDS` (default 60 s) |
 
 - One BME280 gives temperature, humidity and air pressure. The driver (`device/sensors.py`) also accepts a BMP280; that chip has no humidity, so `humidity_pct` is then `null`.
 - Wiring (ports, GPIO pins, I2C addresses) → [docs/wiring.md](docs/wiring.md), the main reference. Extra: [wiki: Hardware](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2339-issue-%E2%80%90-Hardware).
