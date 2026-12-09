@@ -239,11 +239,22 @@ def _handle_status(payload: bytes) -> None:
     log.info("MQTT: station status online=%s locker=%s", status.online, locker)
 
     # Alert (#42) when the device script goes offline (usually its last will).
+    # The first status after the back end (re)started is usually the stored
+    # (retained) one: "offline" then means the Pi was down or restarted, and
+    # the station is probably coming back right now.
+    if alerts.known_state("station_offline") is None:
+        title = "Warning: the Pi was down"
+        text = (f"{settings.station_id} was offline, noticed after the back end "
+                "(re)started: the Pi was probably down or restarted. "
+                "Check that the station is back online.")
+    else:
+        title = "Station offline"
+        text = f"The device script of {settings.station_id} is offline."
     alerts.on_state(
         "station_offline",
         not status.online,
-        "Station offline",
-        f"The device script of {settings.station_id} is offline.",
+        title,
+        text,
         priority="high",
         tags="rotating_light",
     )

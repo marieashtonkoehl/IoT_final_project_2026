@@ -133,6 +133,12 @@ def post(title: str, message: str, priority: str, tags: str) -> bool:
     return True
 
 
+def known_state(key: str) -> Optional[bool]:
+    """Last known state of `key`, None = nothing seen since the back end started."""
+    with _lock:
+        return _states.get(key)
+    
+
 def reset() -> None:
     """Forget all states and cooldowns (for the tests)."""
     with _lock:
