@@ -26,7 +26,7 @@ Every press is stored together with the conditions at that moment — temperatur
 | Feature | What it does | Details |
 |---|---|---|
 | Cooldown + daily cap | The back end accepts a press only after the cooldown and below the daily cap (Europe/Madrid day); rejected presses are stored too. Values can be changed on the web page | [architecture.md: one button press](docs/architecture.md#data-flow-one-button-press) |
-| LED bar + locker cycle | The LED bar shows the progress; when it is full the servo opens the locker and locks it again after 60 s | [device/README.md](device/README.md#device-script-26) |
+| LED bar + locker cycle | The LED bar shows the progress; when it is full the servo opens the locker and locks it again after `LATCH_RELOCK_SECONDS` (default 60 s) | [device/README.md](device/README.md#device-script-26) |
 | Rewards / manual unlock | Every unlock is stored (`rewards`, trigger `target` or `manual`); logged-in operators can open the locker from the web page | [architecture.md: one button press](docs/architecture.md#data-flow-one-button-press) |
 | Push alerts (#42) | ntfy notifications: station offline, dry soil, Pi hot, disk full, plant earned, unlock failed | [architecture.md: other data flows](docs/architecture.md#other-data-flows) |
 | Map (#46) | Leaflet map with the station, planned sites and Bilbao green spaces | [frontend/README.md](frontend/README.md) |
