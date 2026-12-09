@@ -421,6 +421,15 @@ def post_press(press: PressIn) -> PressOut:
                 "Plant earned but unlock not sent: broker not connected. "
                 "Use the manual unlock on the web page."
             )
+            # Alert (#42): an operator has to open the cupboard by hand. ntfy
+            # goes over HTTPS, not MQTT, so it still arrives with the broker down.
+            alerts.send_alert(
+                f"unlock-failed-{press.timestamp.isoformat()}",
+                "Unlock failed!",
+                "Plant earned, but the broker is down: use the manual unlock on the web page.",
+                priority="high",
+                tags="rotating_light",
+            )
         # New round: its target is the CURRENT setting. A presses_per_plant
         # changed during the round that just ended becomes active here, and
         # the LED command already tells the device the new max.

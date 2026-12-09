@@ -163,3 +163,11 @@ def test_plant_earned_alert(client, sent):
     for second in ("00", "20", "40"):
         client.post("/presses", json=make_press(f"2026-11-20T11:00:{second}Z"))
     assert sent == ["Plant earned!"]
+
+
+def test_unlock_failed_alert(client, sent, broker):
+    # Broker down: the plant is earned, but the unlock can't be sent.
+    broker.connected = False
+    for second in ("00", "20", "40"):
+        client.post("/presses", json=make_press(f"2026-11-20T11:00:{second}Z"))
+    assert sent == ["Unlock failed!"]
