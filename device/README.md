@@ -10,12 +10,56 @@ The device script. Runs on the Raspberry Pi 5 all the time, as a systemd service
 - Publishes station status over MQTT (local Mosquitto broker).
 - Receives commands from the back end over MQTT: set the LED bar level, unlock the latch. The servo locks the latch again after 60 s (`LATCH_RELOCK_SECONDS`).
 - Drives the LED bar and the servo latch. No buzzer.
-
-- `tests/`:  one small test script per sensor/actuator (Sprint 1)
-- `unit_tests/`: pytest tests for pure logic, no hardware needed (e.g. LED bar segments, #93). Run from the repo folder: `python -m pytest device/unit_tests`
 - GPIO access via the Grove library / gpiozero (RPi.GPIO does not work on the Pi 5)
 
-Messages and topics → [docs/data-model.md](../docs/data-model.md).
+Messages and topics → [docs/data-model.md](../docs/data-model.md). Pins and addresses → [docs/wiring.md](../docs/wiring.md).
+
+## Files
+
+| File | What it does |
+|---|---|
+| `station.py` | The device script (#26): main loop, button, timed readings, REST sender, MQTT status and commands, night mode. Details in [Device script](#device-script-26) |
+| `sensors.py` | Sensor and actuator drivers: light, soil moisture (HAT ADC), BME280 / BMP280, SGP30, LED bar, ultrasonic passer-by counter, servo latch. Pins and calibration values at the top |
+| `locker.py` | Locker latch (#41): open on an unlock command, lock again after `LATCH_RELOCK_SECONDS` |
+| `offline_buffer.py` | Offline buffer (#83): CSV file where presses and readings wait while the back end can't be reached |
+| `sgp30_baseline.py` | SGP30 baseline (#86): save it to `data/sgp30_baseline.json` and restore it after a restart |
+| `requirements.txt` | Python packages for the device script and `scripts/pi_health.py` (`requests`, `paho-mqtt`, `python-dotenv`, `smbus2`). The `grove` library and `gpiozero` (servo) come from the system Python, so the venv needs `--system-site-packages` (see below) |
+| `tests/` | Hardware test scripts, one per sensor / actuator (Sprint 1). Run on the Pi, see [Hardware test scripts](#hardware-test-scripts) |
+| `unit_tests/` | pytest tests for the logic, no hardware needed. See [Unit tests](#unit-tests) |
+
+## Settings (`.env`)
+
+All optional: empty = the default. Every one is explained in [.env.example](../.env.example).
+
+| Setting | Default | Used for |
+|---|---|---|
+| `STATION_ID` | `deusto-ria-01` | Sent with every message, part of the MQTT topics |
+| `API_URL` | `http://localhost:8000` | Where presses and readings are sent |
+| `BROKER_HOST`, `BROKER_PORT` | `localhost`, `1883` | MQTT broker |
+| `READ_INTERVAL_TEMP_HUMIDITY_SECONDS`, `_LIGHT_`, `_PRESSURE_`, `_SOIL_MOISTURE_`, `_SGP30_`, `_PASSERBY_COUNT_` | 300, 60, 600, 900, 60, 600 | Seconds between timed readings, per sensor |
+| `ULTRASONIC_DETECT_CM` | 100 | Passer-by closer than this is counted |
+| `NIGHT_LIGHT_PCT` | 10 | Night mode below this light value, `0` = off |
+| `LATCH_RELOCK_SECONDS` | 60 | Locker locks again after this time |
+| `SGP30_FIRST_SAVE_MINUTES` | 720 | First SGP30 baseline save when learning from zero |
+| `OFFLINE_BUFFER_FILE` | `data/offline_buffer.csv` | Offline buffer file |
+| `LOG_DIR` | `logs` | Folder for `device.log` |
+
+## Hardware test scripts
+
+In `tests/`. Run on the Pi from the repo folder, venv on, e.g. `python device/tests/test_servo.py`. Stop `pollinator-device` first: two programs can't share the sensors.
+
+| File | Tests |
+|---|---|
+| `test_button_ledbar.py` | LED button + LED bar (#16): each press lights one more segment |
+| `test_servo.py` | Servo latch (#22): Enter toggles LOCKED / OPEN |
+| `light-sensor.py` | Light sensor: raw value, voltage, %, level |
+| `soil_moisture_sensor.py` | Soil moisture sensor: raw value, voltage, %, level (calibration values in the file) |
+| `barometer-sensor.py` | BME280: temperature, pressure, humidity |
+| `test_sgp30.py` | SGP30 (#30): TVOC and eCO2 every 1 s |
+| `test_pir.py` | PIR motion sensor (#17). The PIR is no longer used (replaced in #75) |
+| `test_ultrasonic_vs_pir.py` | Ultrasonic sensor vs PIR side by side (#75) |
+| `test_combined.py` | All sensors and actuators together (#59), see below |
+| `.gitkeep` | Empty placeholder file |
 
 ## Combined sensor test (#59)
 
@@ -118,3 +162,20 @@ sudo systemctl disable --now pollinator-device  # turn off again
 The script also writes its log to `logs/device.log` in the repo root (`LOG_DIR` in `.env`), rotated at 1 MB with 5 old files kept. Also when started by hand.
 
 Full steps for both services (back end + device), log files and a reboot test → [deploy/README.md](../deploy/README.md#start-everything-after-reboot-issue-37).
+
+## Unit tests
+
+pytest tests for the logic that needs no hardware, so they also run on a laptop. `conftest.py` makes `device/` importable and puts a stand-in for `smbus2` where it can't be installed (Windows).
+
+| File | Tests |
+|---|---|
+| `test_segments.py` | `sensors.segments_for()`: how many LEDs of the bar light up (#93) |
+| `test_locker.py` | `locker.py` (#41) |
+| `test_offline_buffer.py` | `offline_buffer.py` (#83) |
+| `test_sgp30_baseline.py` | `sgp30_baseline.py`, humidity compensation (#86) |
+
+From the repo root, venv on (pytest comes with `backend/requirements.txt`):
+
+```bash
+python -m pytest device/unit_tests
+```

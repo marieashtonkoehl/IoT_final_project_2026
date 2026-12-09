@@ -23,8 +23,8 @@ General rules:
 | `_s` | seconds |
 | `tvoc_ppb` | total volatile organic compounds (TVOC) from the SGP30, ppb |
 | `eco2_ppm` | estimated CO2 (eCO2) from the SGP30, ppm. Calculated by the sensor from its gas readings, not a real CO2 measurement |
-| `light_pct` | percent of sensor range, 0 = dark, 100 = full sun (to confirm) |
-| `soil_moisture_pct` | percent, 0 = dry, 100 = wet (calibration to confirm, issue #20) |
+| `light_pct` | percent of sensor range, 0 = dark, 100 = raw ADC value 2870 or more, e.g. bright daylight (calibration in `device/sensors.py`, see [wiring.md](wiring.md) notes) |
+| `soil_moisture_pct` | percent, 0 = probe in air (dry), 100 = probe in water (wet) (calibration in `device/sensors.py`, issue #20) |
 | `motion_count_10min` | number of passers-by counted by the ultrasonic sensor in the last 10 minutes |
 
 The SGP30 (I2C, issue #30) is an indoor air-quality sensor, so outdoor values are indicative.
@@ -252,7 +252,7 @@ Example in InfluxDB line protocol (one accepted press):
 presses,station_id=deusto-ria-01,result=accepted count=1i,progress_count=7i,presses_per_plant=10i,temperature_c=17.4,humidity_pct=62.0,light_pct=71.3,pressure_hpa=1016.8,soil_moisture_pct=38.5,tvoc_ppb=120i,eco2_ppm=450i,motion_count_10min=14i 1795174925000000000
 ```
 
-Official outdoor air quality (issue #47) is kept in memory only (cache in `app/air_quality.py`, served by `GET /air-quality`), not stored in InfluxDB. Not yet defined: edge AI anomaly flags (issue #48).
+Official outdoor air quality (issue #47) is kept in memory only (cache in `app/air_quality.py`, served by `GET /air-quality`), not stored in InfluxDB.
 
 ## Retention and privacy
 

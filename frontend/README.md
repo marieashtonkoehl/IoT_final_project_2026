@@ -12,8 +12,9 @@ Files:
   - **The station** (#109): page for presenting the station: concept render with live numbers (sightings today, plants, online), how it works in 4 steps, the exploded view with clickable numbered parts (what each part does, its port and its live value from `/conditions` and `/status`), and the data flow from the button to the dashboard. Pictures in `img/`.
   - **Operations** (login): open the locker, change cooldown / daily limit / presses per plant, device health with maintenance hints, latest operator actions.
   `?demo` shows sample values without the back end.
-- `echarts.min.js`: Apache ECharts 5.5.1.
-- `leaflet/`: Leaflet 1.9 (map library).
+- `echarts.min.js`: Apache ECharts 5.6.0 (charts and gauges).
+- `leaflet/`: Leaflet 1.9.4 (map library): `leaflet.js`, `leaflet.css` and the marker / layer icons in `leaflet/images/`.
+- `img/station-render.jpg`, `img/station-exploded.jpg`: concept render and exploded view of the station, used on "The station" tab.
 - `data/stations.geojson`: our active station and the planned sites (own data; planned sites are proposals).
 - `data/bilbao-parks.geojson`: green spaces in Bilbao from OpenStreetMap (© OpenStreetMap contributors, ODbL).
 
@@ -30,5 +31,12 @@ Notes:
 - In the 24 h view the Report shows only sightings today, plants earned by presses and manual unlocks (no per-day statistics, no weekly table: one day has no trend).
 - Credit: the weather card always shows "Weather data by Open-Meteo.com" with a link to open-meteo.com, as Open-Meteo's licence (CC BY 4.0) asks.
 - Map: **Leaflet**, kept in `leaflet/` (no CDN). The background map tiles come from OpenStreetMap and need internet; without internet the stations and green spaces still show, but without the background map.
+
+## How to open it
+
+- Start the back end (see [backend/README.md](../backend/README.md)); it serves this folder at `/`. Open `http://<pi-hostname>.local:8000/` (or `http://localhost:8000/` on the same machine).
+- The Operations tab needs the shared login (`OPERATOR_USERNAME` / `OPERATOR_PASSWORD_HASH` in the back end's `.env`).
+- `http://localhost:8000/?demo` shows sample values without InfluxDB or the device.
+- No build step and no settings of its own: refresh times and weather thresholds are constants at the top of the page script (`GAUGE_REFRESH_MS`, `WEATHER_REFRESH_MS`, `WEATHER_*`). The dry-soil limit is `SOIL_DRY_PCT` in the back end's `.env`.
 
 Endpoints → [docs/architecture.md](../docs/architecture.md#rest-endpoints).
