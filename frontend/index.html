@@ -468,7 +468,7 @@ const WEATHER_GOOD_TEMP_C = 15;     // from here (calm, clear or partly cloudy):
 const WEATHER_GOOD_WIND_KMH = 15;   // below: calm enough for good
 const WEATHER_MAX_WIND_KMH = 24;    // from here: poor (too windy)
 let TARGET = 10;                          // sightings per plant (= number of LEDs)
-const GAUGE_REFRESH_MS = 10000, STALE_AFTER_MS = 120000;
+const GAUGE_REFRESH_MS = 5000, STALE_AFTER_MS = 120000;
 const DEMO = new URLSearchParams(location.search).has("demo");
 
 const SENSORS = [
@@ -897,7 +897,7 @@ async function loadDashboard(range, onlyGauges) {
 
   try {
     if (onlyGauges) {
-      // every 10 s: only the newest values (/conditions is small; /api/dashboard resends all chart data)
+      // every 5 s: only the newest values (/conditions is small; /api/dashboard resends all chart data)
       const c = await getJson(CONDITIONS_URL);
       renderGauges(c.readings); showLastReading(c.readings && c.readings.timestamp);
     } else {
