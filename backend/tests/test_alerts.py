@@ -171,3 +171,8 @@ def test_unlock_failed_alert(client, sent, broker):
     for second in ("00", "20", "40"):
         client.post("/presses", json=make_press(f"2026-11-20T11:00:{second}Z"))
     assert sent == ["Unlock failed!"]
+
+
+def test_offline_right_after_start_says_pi_was_down(sent):
+    send(STATUS_TOPIC, LAST_WILL)  # first status since the back end started
+    assert sent == ["Warning: the Pi was down"]
