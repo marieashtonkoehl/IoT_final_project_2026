@@ -162,6 +162,45 @@
   .up { color:var(--good); font-weight:600; } .down { color:var(--poor); font-weight:600; }
   #report-nodata { padding:40px 0; }
 
+    /* #109: "The station" tab (presentation page) */
+  .st-hero { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:22px; align-items:center; margin-bottom:22px; }
+  @media (max-width:820px) { .st-hero { grid-template-columns:1fr; } }
+  .st-hero img { width:100%; border-radius:22px; border:1px solid var(--line); display:block; }
+  .st-hero h1 { margin:0 0 8px; font-size:2rem; line-height:1.15; }
+  .st-stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:18px; }
+  .st-stat { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:12px; text-align:center; }
+  .st-stat b { display:block; font-size:1.5rem; }
+  .st-stat span { font-size:.82rem; color:var(--muted); }
+  .st-section { margin:0 0 22px; }
+  .st-section > h2 { margin:0 0 4px; font-size:1.3rem; }
+  .st-steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin-top:12px; }
+  .st-step { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:16px; }
+  .st-step .num { display:inline-flex; width:28px; height:28px; border-radius:50%; align-items:center; justify-content:center; background:var(--pollen); color:#1e2a1f; font-weight:700; margin-bottom:8px; }
+  .st-step h3 { margin:0 0 4px; font-size:1rem; }
+  .st-step p { margin:0; color:var(--muted); font-size:.9rem; }
+  .st-inside { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; align-items:start; margin-top:12px; }
+  @media (max-width:820px) { .st-inside { grid-template-columns:1fr; } }
+  .st-pic { position:relative; border-radius:22px; overflow:hidden; border:1px solid var(--line); max-width:560px; }
+  .st-pic img { width:100%; display:block; }
+  .hotspot { position:absolute; transform:translate(-50%,-50%); width:30px; height:30px; border-radius:50%; border:2px solid #fff; background:var(--meadow); color:#fff; font:inherit; font-weight:700; font-size:.85rem; cursor:pointer; padding:0; }
+  .hotspot.concept { background:#8a8a84; }
+  .hotspot[aria-pressed="true"] { background:var(--pollen); color:#1e2a1f; transform:translate(-50%,-50%) scale(1.2); }
+  .part-card { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:18px; }
+  .part-card h3 { margin:0 0 6px; font-size:1.1rem; }
+  .part-card p { margin:0 0 10px; color:var(--muted); font-size:.92rem; }
+  .part-tags { display:flex; flex-wrap:wrap; gap:6px; }
+  .part-tags span { font-size:.8rem; padding:3px 10px; border-radius:999px; border:1px solid var(--line); }
+  .part-tags .live { background:var(--pollen-soft); border-color:var(--pollen); font-weight:600; }
+  .part-list { list-style:none; margin:12px 0 0; padding:0; columns:2; font-size:.85rem; color:var(--muted); }
+  .part-list button { font:inherit; color:inherit; background:none; border:0; padding:2px 0; cursor:pointer; text-align:left; }
+  .part-list button:hover { color:var(--ink); text-decoration:underline; }
+  .st-flow { display:flex; flex-wrap:wrap; align-items:stretch; gap:8px; margin-top:12px; }
+  .st-flow .box { flex:1 1 150px; background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:12px; }
+  .st-flow .box b { display:block; margin-bottom:4px; }
+  .st-flow .box span { font-size:.82rem; color:var(--muted); }
+  .st-flow .arrow { align-self:center; color:var(--muted); font-size:1.3rem; }
+  @media (max-width:820px) { .st-flow .arrow { display:none; } }
+
   footer { text-align:center; color:var(--muted); font-size:.85rem; margin-top:36px; }
 </style>
 </head>
@@ -173,6 +212,7 @@
       <nav class="tabs" role="tablist" aria-label="Page views">
         <button id="tab-dashboard" data-view="dashboard" aria-pressed="true">Dashboard</button>
         <button id="tab-map" data-view="map" aria-pressed="false">Map</button>
+        <button id="tab-station" data-view="station" aria-pressed="false">The station</button>
         <button id="tab-ops" data-view="ops" aria-pressed="false">Operations</button>
       </nav>
     </div>
@@ -343,6 +383,67 @@
       </div>
       <button class="btn secondary" id="logout-btn" type="button">Log out</button>
     </div>
+  </div>
+
+  <!-- SCREEN 4: THE STATION (presentation page, #109) -->
+  <div id="view-station" hidden>
+    <section class="st-hero">
+      <img src="img/station-render.jpg" alt="Concept render: the Pollinator Station on the riverside walk next to the Guggenheim, a child presses the yellow button">
+      <div>
+        <h1>See a pollinator. Press the button. Grow a garden.</h1>
+        <p class="tagline">The Pollinator Station turns bee and butterfly sightings into plants for Bilbao. Every press is counted, and when enough sightings come together, the locker opens and a visitor takes a plant home.</p>
+        <div class="st-stats">
+          <div class="st-stat"><b id="st-today">–</b><span>sightings today</span></div>
+          <div class="st-stat"><b id="st-plants">–</b><span>plants (last 30 days)</span></div>
+          <div class="st-stat"><b id="st-online">–</b><span>station</span></div>
+        </div>
+        <p class="note">Live from the station.</p>
+      </div>
+    </section>
+
+    <section class="st-section">
+      <h2>How it works</h2>
+      <div class="st-steps">
+        <div class="st-step"><span class="num">1</span><h3>Spot a pollinator</h3><p>A bee, a butterfly or a hoverfly in the flower bed next to the station.</p></div>
+        <div class="st-step"><span class="num">2</span><h3>Press the button</h3><p>Each press is one sighting. A short cooldown and a daily limit keep the count honest.</p></div>
+        <div class="st-step"><span class="num">3</span><h3>Watch the lights fill</h3><p>The LED bar shows how many sightings are still needed for the next plant.</p></div>
+        <div class="st-step"><span class="num">4</span><h3>Take a plant home</h3><p>When the bar is full, the locker opens by itself and locks again a moment later.</p></div>
+      </div>
+    </section>
+
+    <section class="st-section">
+      <h2>Inside the station</h2>
+      <p class="subtitle">Click a number to see what each part does. Grey = concept, not in our prototype yet.</p>
+      <div class="st-inside">
+        <div class="st-pic" id="st-pic">
+          <img src="img/station-exploded.jpg" alt="Exploded view of the station: roof with solar panel, sensors, frame with the Raspberry Pi, front panel with LED bar, button and plant compartments, and a plant box">
+        </div>
+        <div>
+          <div class="part-card" id="part-card" aria-live="polite">
+            <h3 id="part-name">–</h3>
+            <p id="part-text"></p>
+            <div class="part-tags" id="part-tags"></div>
+          </div>
+          <ul class="part-list" id="part-list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="st-section">
+      <h2>From button to dashboard</h2>
+      <div class="st-flow">
+        <div class="box"><b>Sensors and button</b><span>Grove sensors, button, LED bar and servo latch</span></div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="box"><b>Raspberry Pi 5</b><span>Device script reads every 10 s, keeps presses safe offline</span></div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="box"><b>REST and MQTT</b><span>Presses and readings over REST, status and commands over MQTT</span></div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="box"><b>Back end</b><span>FastAPI applies the press rules, stores everything in InfluxDB</span></div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="box"><b>Web page and phone</b><span>This dashboard, the map, and ntfy alerts to the team</span></div>
+      </div>
+      <p class="note">Open data on the dashboard: weather by Open-Meteo, air quality by Open Data Euskadi, map by OpenStreetMap.</p>
+    </section>
   </div>
 
   <footer>Deusto ADIoT 2026/27 · a sighting becomes a plant</footer>
@@ -1241,15 +1342,109 @@ $("unlock-btn").addEventListener("click", async () => {
   } finally { btn.disabled = false; }
 });
 
+// ---- #109: "The station" tab (presentation page) ----
+// x / y: position of the number on img/station-exploded.jpg, in % of the picture.
+// live(c, st): value shown in the card (c = GET /conditions readings, st = GET /status), or null.
+const val = (v, dec, unit) => v == null ? null : Number(v).toFixed(dec) + (unit ? " " + unit : "");
+const STATION_PARTS = [
+  { n:"1", x:15.5, y:22.0, name:"Ultrasonic distance sensor", where:"Grove port D22",
+    text:"Counts the people walking past (closer than 1 m), so we can compare sightings with passers-by." },
+  { n:"2", x:31.2, y:19.3, name:"SGP30 air quality sensor", where:"I2C 0x58",
+    text:"Measures volatile organic compounds (TVOC) and eCO2 next to the plants. Its baseline is saved every hour, so it stays accurate after a restart.",
+    live:c => [val(c.tvoc_ppb, 0, "ppb TVOC"), val(c.eco2_ppm, 0, "ppm eCO2")] },
+  { n:"3", x:55.5, y:18.6, name:"Light sensor", where:"Grove HAT A0",
+    text:"Measures how bright it is. Together with temperature and humidity it decides whether it is a good moment for pollinators.",
+    live:c => [val(c.light_pct, 0, "% light")] },
+  { n:"4", x:55.5, y:35.9, name:"BME280 climate sensor", where:"I2C 0x76",
+    text:"Temperature, humidity and air pressure. The humidity also corrects the SGP30.",
+    live:c => [val(c.temperature_c, 1, "°C"), val(c.humidity_pct, 0, "% humidity"), val(c.pressure_hpa, 0, "hPa")] },
+  { n:"5", x:39.0, y:44.8, name:"Raspberry Pi 5 with Grove Base HAT", where:"Device script, back end, database",
+    text:"The brain of the station: reads the sensors, applies the press rules, stores the data and serves this web page. The HAT connects all sensors without soldering.",
+    live:(c, st) => [st && st.online != null ? (st.online ? "station online" : "station offline") : null] },
+  { n:"6", x:12.1, y:38.9, name:"LED bar", where:"Grove port D18",
+    text:"Ten LEDs show how close the station is to the next plant.",
+    live:(c, st) => [st && st.count != null && st.presses_per_plant ? `${st.count} of ${st.presses_per_plant} sightings` : null] },
+  { n:"7", x:11.4, y:47.3, name:"Sighting button", where:"Grove port D5",
+    text:"Visitors press it for every pollinator they see. Its light confirms that the press was counted.",
+    live:(c, st) => [st && st.presses_today != null ? `${st.presses_today} presses today` : null] },
+  { n:"8", x:11.7, y:56.9, name:"Plant locker", where:"Front panel",
+    text:"Compartments with the plants. They stay closed until enough sightings are collected.",
+    live:(c, st) => [st && ["locked", "open"].includes(st.locker) ? "locker " + st.locker : null] },
+  { n:"9", x:34.5, y:63.1, name:"Servo latch", where:"PWM port GPIO12",
+    text:"Opens the locker when a plant is earned, or when an operator opens it from the web page, and locks it again by itself." },
+  { n:"10", x:56.2, y:82.1, name:"Soil moisture sensor", where:"Grove HAT A2",
+    text:"Checks the soil in the plant box. When it gets dry, the dashboard and the team's phones ask to water the plants.",
+    live:c => [val(c.soil_moisture_pct, 0, "% soil moisture")] },
+  { n:"11", x:53.8, y:53.1, name:"Power supply", where:"USB-C, 5 V",
+    text:"Powers the Pi and every part. The Pi 5 needs a strong supply (5 V / 5 A), especially when the servo moves." },
+  { n:"S", x:39.8, y:5.5, name:"Solar panel (concept)", where:"Not in our prototype", concept:true,
+    text:"In the final outdoor station, a solar panel with a battery would power it without a cable." }
+];
+let stationData = { c:{}, st:null }, stationPart = "7", stationTimer = null;
+
+function showPart(n) {
+  stationPart = n;
+  const p = STATION_PARTS.find(x => x.n === n);
+  document.querySelectorAll(".hotspot").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.part === n)));
+  $("part-name").textContent = `${p.n} · ${p.name}`;
+  $("part-text").textContent = p.text;
+  const tags = $("part-tags"); tags.innerHTML = "";
+  const add = (text, live) => tags.appendChild(Object.assign(document.createElement("span"), { textContent:text, className:live ? "live" : "" }));
+  add(p.where, false);
+  if (p.live) for (const v of p.live(stationData.c, stationData.st)) if (v) add("now: " + v, true);
+}
+
+function initStation() {
+  if ($("st-pic").querySelector(".hotspot")) return;
+  const list = $("part-list");
+  for (const p of STATION_PARTS) {
+    const b = Object.assign(document.createElement("button"), { type:"button", className:"hotspot" + (p.concept ? " concept" : ""), textContent:p.n });
+    b.dataset.part = p.n;
+    b.style.left = p.x + "%"; b.style.top = p.y + "%";
+    b.setAttribute("aria-label", p.name);
+    b.addEventListener("click", () => showPart(p.n));
+    $("st-pic").appendChild(b);
+    const li = document.createElement("li");
+    const lb = Object.assign(document.createElement("button"), { type:"button", textContent:`${p.n} ${p.name}` });
+    lb.addEventListener("click", () => showPart(p.n));
+    li.appendChild(lb); list.appendChild(li);
+  }
+  showPart(stationPart);
+}
+
+async function loadStation() {
+  let c = {}, st = null;
+  if (DEMO) {
+    c = { temperature_c:18.4, humidity_pct:62, light_pct:71, pressure_hpa:1016, soil_moisture_pct:38, tvoc_ppb:42, eco2_ppm:455 };
+    st = { count:7, presses_per_plant:10, presses_today:3, online:true, locker:"locked" };
+  } else {
+    const [cond, status] = await Promise.all([getJson(CONDITIONS_URL).catch(() => null), getJson(STATUS_URL).catch(() => null)]);
+    c = (cond && cond.readings) || {}; st = status;
+  }
+  stationData = { c, st };
+  $("st-today").textContent = st && st.presses_today != null ? st.presses_today : "–";
+  $("st-plants").textContent = DEMO ? 2 : (plantsPlanted != null ? plantsPlanted : "–");
+  $("st-online").textContent = st && st.online != null ? (st.online ? "online" : "offline") : "–";
+  showPart(stationPart);
+}
+
+function openStation() {
+  initStation(); loadStation();
+  clearInterval(stationTimer);
+  stationTimer = setInterval(loadStation, GAUGE_REFRESH_MS);
+}
+
 function switchView(view) {
-  for (const v of ["dashboard", "map", "ops"]) $("view-" + v).hidden = v !== view;
+  for (const v of ["dashboard", "map", "station", "ops"]) $("view-" + v).hidden = v !== view;
   $("range-controls").style.display = view === "dashboard" ? "flex" : "none";
   document.querySelectorAll(".tabs button").forEach(btn => {
     btn.setAttribute("aria-pressed", String(btn.dataset.view === view));
   });
   if (view !== "ops") clearInterval(opsTimer);
+  if (view !== "station") clearInterval(stationTimer);
   if (view === "map") initMap();
   else if (view === "ops") openOps();
+  else if (view === "station") openStation();
   else requestAnimationFrame(() => {
     [...Object.values(gaugeCharts), ...Object.values(condCharts), ...Object.values(cmpCharts), pressesChart, hoursChart, passChart].forEach(c => c.resize());
   });

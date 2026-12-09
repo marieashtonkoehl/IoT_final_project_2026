@@ -6,9 +6,10 @@ Shows: charts and live gauges, station status, progress towards the next plant, 
 
 Files:
 
-- `index.html`: the web page at `/`, with three tabs (#33, #35, #45, #46, #114):
+- `index.html`: the web page at `/`, with four tabs (#33, #35, #45, #46, #109, #114):
   - **Dashboard**: progress towards the next plant, conditions levels, outdoor air quality, outdoor weather, "Please water the plants" reminder when the soil is dry (#43), live gauges, presses per day, the Report section, sightings vs passers-by, presses per clock hour (average as bars, median as a line; today only in the 24 h view), sightings vs conditions, condition charts, station and locker state in the status row.
   - **Map**: the station and planned sites, and Bilbao green spaces.
+  - **The station** (#109): page for presenting the station: concept render with live numbers (sightings today, plants, online), how it works in 4 steps, the exploded view with clickable numbered parts (what each part does, its port and its live value from `/conditions` and `/status`), and the data flow from the button to the dashboard. Pictures in `img/`.
   - **Operations** (login): open the locker, change cooldown / daily limit / presses per plant, device health with maintenance hints, latest operator actions.
   `?demo` shows sample values without the back end.
 - `echarts.min.js`: Apache ECharts 5.5.1.
