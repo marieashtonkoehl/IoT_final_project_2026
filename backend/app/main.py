@@ -93,7 +93,7 @@ app = FastAPI(
         "presses and sensor readings here; the web page reads data from here.\n\n"
         "Message formats: `docs/data-model.md`. Endpoints: `docs/architecture.md`."
     ),
-    version="0.1.0",
+    version="1.0.0",
     lifespan=lifespan,
 )
 

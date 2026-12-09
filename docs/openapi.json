@@ -1,0 +1,2497 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Pollinator Station API",
+    "description": "Back end of the Pollinator Station. The device script sends button presses and sensor readings here; the web page reads data from here.\n\nMessage formats: `docs/data-model.md`. Endpoints: `docs/architecture.md`.",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Check that the back end is running",
+        "description": "Always answers `{\"status\": \"ok\"}` while the server is up. No login needed.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/presses": {
+      "post": {
+        "tags": [
+          "device"
+        ],
+        "summary": "Send one button press",
+        "description": "Sent by the device script on every press, with all sensor readings.\n\n**Only from the Pi itself (127.0.0.1).** From any other address \u2192 403, nothing stored. The device script uses `API_URL=http://localhost:8000`. Through an SSH tunnel to the Pi it works too.\n\nThe back end decides if the press counts. Checks, in this order:\n1. less than `cooldown_s` since the last accepted press \u2192 `cooldown`\n2. `daily_cap` accepted presses already today (day = midnight to midnight Europe/Madrid) \u2192 `daily_cap`\n3. otherwise \u2192 `accepted`, and `count` goes up by 1\n\n`cooldown_s` and `daily_cap` are the current settings (`GET /settings`).\n\nEvery press (accepted or not) is stored in InfluxDB, measurement `presses`. If the back end has outdoor weather younger than 1 h (Open-Meteo, #36), it is added as `weather_*` fields; Open-Meteo is never called during a press.\n\nWhen `count` reaches `presses_per_plant`, the back end sends the unlock command (MQTT `cmd/unlock`) and stores a `rewards` point (`trigger: target`). The answer shows the full count (e.g. 10 of 10) and the count then starts again at 0. `presses_per_plant` is the target of the current round: a change applies from the next round.\n\nA press with the same `press_id` as the last accepted press is a resend by the device (its first try timed out): it gets `accepted` and the current count again (`presses_per_plant` if it earned the plant). Nothing is stored and no unlock is sent; only the LED level is sent again. A press without `press_id` is never treated as a resend.\n\nThe rules use the `timestamp` in the message, not the server clock. A `timestamp` more than `MAX_FUTURE_SKEW_SECONDS` (default 300 s) ahead of the server clock is refused with 422 and nothing is stored. Timestamps in the past are always allowed (buffered messages). **Try it out:** replace the example timestamp with the current UTC time.",
+        "operationId": "post_press_presses_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PressIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PressOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not sent from the Pi itself (127.0.0.1 / ::1). Nothing was stored.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Only the device on the Pi may send this"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The station_id is not the one in STATION_ID (.env).",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Unknown station_id 'other-01'. This back end serves 'deusto-ria-01'."
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "InfluxDB is not reachable (or refused the request). Nothing was stored.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Database not available (InfluxDB at http://localhost:8086): NewConnectionError. Is Docker running (deploy/compose.yaml) and are DB_* set in .env?"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readings": {
+      "post": {
+        "tags": [
+          "device"
+        ],
+        "summary": "Send a timed sensor reading",
+        "description": "Sent by the device script on a timer. Contains only the sensors read at that moment; all sensor fields are optional and may be `null` (a failed sensor sends `null`, not 0).\n\n**Only from the Pi itself (127.0.0.1).** From any other address \u2192 403, nothing stored. The device script uses `API_URL=http://localhost:8000`. Through an SSH tunnel to the Pi it works too.\n\nStored in InfluxDB: sensor values in `environment`, `motion_count` and `interval_s` in `footfall` (only if `motion_count` is present). `null` fields are left out.\n\nA `timestamp` more than `MAX_FUTURE_SKEW_SECONDS` (default 300 s) ahead of the server clock is refused with 422 and nothing is stored. Timestamps in the past are always allowed (buffered messages). **Try it out:** replace the example timestamp with the current UTC time.",
+        "operationId": "post_reading_readings_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadingIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadingOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not sent from the Pi itself (127.0.0.1 / ::1). Nothing was stored.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Only the device on the Pi may send this"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The station_id is not the one in STATION_ID (.env).",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Unknown station_id 'other-01'. This back end serves 'deusto-ria-01'."
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "InfluxDB is not reachable (or refused the request). Nothing was stored.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Database not available (InfluxDB at http://localhost:8086): NewConnectionError. Is Docker running (deploy/compose.yaml) and are DB_* set in .env?"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/status": {
+      "get": {
+        "tags": [
+          "web page"
+        ],
+        "summary": "Progress toward the next plant and station status",
+        "description": "Current `count` (accepted presses since the last unlock), `presses_per_plant` (target of the current round; a change on the settings applies from the next round), and `last_press` (time of the newest accepted press, or `null`). `presses_today`: accepted presses since local midnight (Europe/Madrid), the same day as the daily cap. Correct after a restart too: read from InfluxDB.\n\nStation status from the newest MQTT status message: `online` (`true` / `false`), `locker` (`locked` / `open`) and `status_time` (its timestamp). All three are `null` until a status has arrived. After a back end restart the broker sends the retained status again right after connecting.\n\nNo login needed (read-only).",
+        "operationId": "get_status_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "InfluxDB is not reachable (or refused the request). Nothing was stored.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Database not available (InfluxDB at http://localhost:8086): NewConnectionError. Is Docker running (deploy/compose.yaml) and are DB_* set in .env?"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/conditions": {
+      "get": {
+        "tags": [
+          "web page"
+        ],
+        "summary": "Latest sensor values and good / fair / poor levels",
+        "description": "`readings`: latest value of every sensor. Plus two levels: `pollinator_conditions` (temperature, light, humidity) and `air_quality` (TVOC, eCO2). Each level is `good`, `fair`, `poor` or `unknown`.\n\n`soil_dry`: `true` if the newest soil moisture is below `SOIL_DRY_PCT` (.env, default 20 %), so the web page asks to water the plants (#43). `false` if not, `null` if there is no soil value.\n\nNo login needed (read-only).",
+        "operationId": "get_conditions_conditions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Conditions Conditions Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard": {
+      "get": {
+        "tags": [
+          "web page"
+        ],
+        "summary": "Dashboard data: live readings, presses per day, and conditions over time",
+        "description": "Returns `latest` sensor readings for live gauges, `presses_per_day`, and `conditions` time series for the selected `range` (`24h`, `7d`, `30d`).\n\nNo login needed (read-only).",
+        "operationId": "get_dashboard_api_dashboard_get",
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "24h",
+              "title": "Range"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Dashboard Api Dashboard Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "InfluxDB is not reachable (or refused the request). Nothing was stored.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Database not available (InfluxDB at http://localhost:8086): NewConnectionError. Is Docker running (deploy/compose.yaml) and are DB_* set in .env?"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/report": {
+      "get": {
+        "tags": [
+          "web page"
+        ],
+        "summary": "Analytics report: averages, medians and weekly trend",
+        "description": "Report over the last `range` local days (Europe/Madrid), today included so far: `7d` or `30d` (default), or `24h` = today only (local 00:00 until now, one day: `from` = `to` = today; not the last 24 hours). Anything else \u2192 422.\n\nDays are counted from `first_day`, the first day with any data in the range, so days before the station started don't pull the averages down.\n\n- `presses`: accepted presses: total, average and median per day, best day\n- `by_hour`: per local clock hour 0\u201323, median and average presses in that hour over the counted days (0 for a day without presses then; with `24h` median = average = the presses in that hour today, `null` for hours that have not started yet)\n- `daily`: per day presses, passers-by, plants (target / manual), presses per 100 passers-by and the daily average of every sensor\n- `environment_averages`: average of the daily sensor averages\n- `weekly`: Monday-start weeks with presses, passers-by, plants and `change_pct` (presses vs the week before; with `24h` only the current, partial week)\n- `plants`: totals by trigger\n\nCounts are 0 when nothing was counted; averages are `null` when there is no data. No uptime numbers: station status has no history.\n\nNo login needed (read-only).",
+        "operationId": "get_report_report_get",
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "type": "string",
+              "description": "24h (today since local midnight), 7d or 30d.",
+              "default": "30d",
+              "title": "Range"
+            },
+            "description": "24h (today since local midnight), 7d or 30d."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "InfluxDB is not reachable (or refused the request). Nothing was stored.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Database not available (InfluxDB at http://localhost:8086): NewConnectionError. Is Docker running (deploy/compose.yaml) and are DB_* set in .env?"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pi-status": {
+      "get": {
+        "tags": [
+          "web page"
+        ],
+        "summary": "Latest Pi health: CPU temperature, load, disk",
+        "description": "Newest values from the Pi status script (cron every 5 min, MQTT `pi_health`, stored in InfluxDB `pi_status`): `cpu_temp_c`, `cpu_load_1m`, `disk_used_pct` and their `timestamp`. All `null` until the first message is stored.\n\nNo login needed (read-only).",
+        "operationId": "get_pi_status_pi_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PiStatusOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "InfluxDB is not reachable (or refused the request). Nothing was stored.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Database not available (InfluxDB at http://localhost:8086): NewConnectionError. Is Docker running (deploy/compose.yaml) and are DB_* set in .env?"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/air-quality": {
+      "get": {
+        "tags": [
+          "web page"
+        ],
+        "summary": "Official outdoor air quality near Deusto (Open Data Euskadi)",
+        "description": "Newest hourly official air quality of the station `OFFICIAL_AQ_STATION` (default `60` = MAZARREDO, Bilbao) from Open Data Euskadi (#47): the station's level (e.g. `Muy buena`, `Buena`) and the pollutant values. Kept in memory for `AQ_CACHE_SECONDS` (default 1800).\n\nOpen Data Euskadi down or slow: the last value with `stale: true`, or `available: false` with `error` if there is none yet. Still `200`: the official data is extra information. A failed fetch is not retried for 2 min.\n\nOfficial outdoor data, published hourly with a delay of a few hours: not directly comparable to the station's own sensor.\n\nNo login needed (read-only).",
+        "operationId": "get_air_quality_air_quality_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirQualityOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/weather": {
+      "get": {
+        "tags": [
+          "web page"
+        ],
+        "summary": "Outdoor weather from Open-Meteo (newest cached value)",
+        "description": "Newest outdoor weather the back end fetched from Open-Meteo (#36): temperature, humidity, precipitation, wind, cloud cover, WMO weather code, day / night, `observed_at` and `fetched_at` (UTC). Refreshed in the background every `WEATHER_REFRESH_SECONDS` (default 15 min); this endpoint only reads the cache and never calls Open-Meteo.\n\n`stale`: `true` if the values are older than 1 hour. Nothing fetched yet (just started, no internet, or `WEATHER_ENABLED=false`): still 200, all values `null` and `stale: true`. The weather is extra information, not a reason for an error.\n\nThe page must show `attribution` (\"Weather data by Open-Meteo.com\") with a link to `attribution_url`.\n\nNo login needed (read-only).",
+        "operationId": "get_weather_weather_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeatherOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/login": {
+      "post": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Log in (shared login)",
+        "description": "Body: `{\"username\": ..., \"password\": ...}`. Right \u2192 `{\"logged_in\": true}` and the cookie `session`. Wrong username or password \u2192 401 with the same message for both.\n\nOne shared login for operators and partners (username + password hash in `.env`). After `POST /login` the browser keeps the cookie `session` (HttpOnly, SameSite=Strict, 8 h) and sends it with every request to this server: the page calls `fetch()` with `credentials: \"same-origin\"` (the default). Sessions are kept in memory: a back end restart logs everyone out.",
+        "operationId": "login_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong username or password (or no login set up in `.env`).",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Wrong username or password"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logout": {
+      "post": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Log out",
+        "description": "Ends the session and deletes the cookie. Always 200 `{\"logged_in\": false}`, also when not logged in.\n\nOne shared login for operators and partners (username + password hash in `.env`). After `POST /login` the browser keeps the cookie `session` (HttpOnly, SameSite=Strict, 8 h) and sends it with every request to this server: the page calls `fetch()` with `credentials: \"same-origin\"` (the default). Sessions are kept in memory: a back end restart logs everyone out.",
+        "operationId": "logout_logout_post",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/session": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Am I logged in?",
+        "description": "`{\"logged_in\": true}` or `{\"logged_in\": false}`, so the page knows whether to show the login form. No login needed.\n\nOne shared login for operators and partners (username + password hash in `.env`). After `POST /login` the browser keeps the cookie `session` (HttpOnly, SameSite=Strict, 8 h) and sends it with every request to this server: the page calls `fetch()` with `credentials: \"same-origin\"` (the default). Sessions are kept in memory: a back end restart logs everyone out.",
+        "operationId": "get_session_session_get",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/locker/unlock": {
+      "post": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Open the plant cupboard (manual unlock)",
+        "description": "Sends the MQTT unlock command (`cmd/unlock`, `trigger: manual`); the device opens the latch and locks it again after `LATCH_RELOCK_SECONDS` (default 60 s). Logged in `operator_actions` (`action: locker_unlock`), and stored as a `rewards` point (`trigger: manual`) with `presses_in_cycle` = the count at the moment of the unlock (can be 0 or less than the target) and `presses_per_plant` = the target of the current round.\n\nDoes NOT change the progress toward the next plant (count stays as it is).\n\n503 if the MQTT broker is not connected (nothing sent, nothing stored). If the `rewards` point or the log entry cannot be written (InfluxDB down), the answer is still 200: the cupboard was already opened.\n\n**Login required** (`POST /login`), else 401.",
+        "operationId": "unlock_locker_locker_unlock_post",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set by POST /login. The browser sends it on its own.",
+              "title": "Session"
+            },
+            "description": "Set by POST /login. The browser sends it on its own."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnlockOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the session ended (8 h, or a back end restart). Log in again with `POST /login`.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Login required"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "MQTT broker not connected: the unlock was NOT sent.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Broker not connected, unlock not sent"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/operator-actions": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Latest operator actions (settings changes, manual unlocks)",
+        "description": "Newest first, from InfluxDB `operator_actions`: `timestamp` (UTC), `action` (`settings_change` / `locker_unlock`) and `detail`. `limit`: 1 to 100 (default 20), else 422. What and when only, not who (the login is shared).\n\n**Login required** (`POST /login`), else 401.",
+        "operationId": "get_operator_actions_operator_actions_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "How many actions, 1 to 100.",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "How many actions, 1 to 100."
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set by POST /login. The browser sends it on its own.",
+              "title": "Session"
+            },
+            "description": "Set by POST /login. The browser sends it on its own."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OperatorActionOut"
+                  },
+                  "title": "Response Get Operator Actions Operator Actions Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the session ended (8 h, or a back end restart). Log in again with `POST /login`.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Login required"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "InfluxDB is not reachable (or refused the request). Nothing was stored.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Database not available (InfluxDB at http://localhost:8086): NewConnectionError. Is Docker running (deploy/compose.yaml) and are DB_* set in .env?"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/settings": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Current settings: cooldown, daily cap, presses per plant",
+        "description": "Current values = newest point of the InfluxDB measurement `settings`. On the very first use the start values from `.env` are stored (`source: env`); after that InfluxDB wins and later changes to `.env` are ignored.\n\n`presses_per_plant` is the stored setting, `presses_per_plant_active` the target of the round in progress. A new `presses_per_plant` applies from the next round (after the next plant, or right away when the count is 0). `cooldown_s` and `daily_cap` apply to the next press.\n\n**Login required** (`POST /login`), else 401.",
+        "operationId": "get_settings_settings_get",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set by POST /login. The browser sends it on its own.",
+              "title": "Session"
+            },
+            "description": "Set by POST /login. The browser sends it on its own."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the session ended (8 h, or a back end restart). Log in again with `POST /login`.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Login required"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "InfluxDB is not reachable (or refused the request). Nothing was stored.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Database not available (InfluxDB at http://localhost:8086): NewConnectionError. Is Docker running (deploy/compose.yaml) and are DB_* set in .env?"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Change cooldown, daily cap and/or presses per plant",
+        "description": "Send any of the three values; the others stay as they are.\n\nAllowed: `cooldown_s` >= 1 (InfluxDB keeps whole seconds, and the duplicate check #81 needs accepted presses in different seconds), `daily_cap` >= 1, `presses_per_plant` 1 to 10 (the LED bar has 10 LEDs). Other values, an unknown field or an empty body \u2192 422, nothing stored. A daily cap below today's accepted presses means every further press today gets `daily_cap`.\n\nStores a new `settings` point (`source: web`) and an `operator_actions` point (`action: settings_change`). Answers with the new settings. If the values sent are the same as the current ones, nothing is stored and the answer is the same as GET. If the count is 0, a new `presses_per_plant` applies right away and the LED bar gets level 0 with the new max.\n\nCurrent values = newest point of the InfluxDB measurement `settings`. On the very first use the start values from `.env` are stored (`source: env`); after that InfluxDB wins and later changes to `.env` are ignored.\n\n`presses_per_plant` is the stored setting, `presses_per_plant_active` the target of the round in progress. A new `presses_per_plant` applies from the next round (after the next plant, or right away when the count is 0). `cooldown_s` and `daily_cap` apply to the next press.\n\n**Login required** (`POST /login`), else 401.",
+        "operationId": "put_settings_settings_put",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set by POST /login. The browser sends it on its own.",
+              "title": "Session"
+            },
+            "description": "Set by POST /login. The browser sends it on its own."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the session ended (8 h, or a back end restart). Log in again with `POST /login`.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Login required"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "InfluxDB is not reachable (or refused the request). Nothing was stored.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Database not available (InfluxDB at http://localhost:8086): NewConnectionError. Is Docker running (deploy/compose.yaml) and are DB_* set in .env?"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AirQualityOut": {
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "title": "Available",
+            "description": "True if there is a value (fresh or old)."
+          },
+          "station": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Station",
+            "description": "Station name, e.g. MAZARREDO."
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level",
+            "description": "Official level of the station, in Spanish (e.g. Muy buena, Buena, Regular)."
+          },
+          "measured_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measured At",
+            "description": "Hour of the value (UTC), as sent by Open Data Euskadi."
+          },
+          "pollutants": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Pollutants",
+            "description": "Pollutant name -> value (\u00b5g/m3, CO in mg/m3)."
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached",
+            "description": "True if the answer comes from the cache.",
+            "default": false
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale",
+            "description": "True if the newest fetch failed and an older value is shown.",
+            "default": false
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "Why there is no fresh value, else null."
+          },
+          "disclaimer": {
+            "type": "string",
+            "title": "Disclaimer",
+            "description": "Text the page should show next to the value."
+          }
+        },
+        "type": "object",
+        "required": [
+          "available",
+          "disclaimer"
+        ],
+        "title": "AirQualityOut",
+        "description": "Answer to `GET /air-quality`: newest official air quality from Open Data Euskadi.",
+        "examples": [
+          {
+            "available": true,
+            "cached": false,
+            "disclaimer": "Official outdoor air quality data provided by Open Data Euskadi ...",
+            "level": "Muy buena",
+            "measured_at": "2026-12-07T14:00:00Z",
+            "pollutants": {
+              "NO2": 26.0,
+              "PM10": 11.0,
+              "PM2,5": 9.0,
+              "SO2": 5.0
+            },
+            "stale": false,
+            "station": "MAZARREDO"
+          }
+        ]
+      },
+      "DayCountOut": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date",
+          "count"
+        ],
+        "title": "DayCountOut",
+        "description": "A day and its accepted presses (same names as presses_per_day in /api/dashboard)."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HealthOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "HealthOut",
+        "description": "Answer to `GET /health`.",
+        "examples": [
+          {
+            "status": "ok"
+          }
+        ]
+      },
+      "LoginIn": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "title": "Password"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "LoginIn",
+        "description": "Body of `POST /login`: the shared login.",
+        "examples": [
+          {
+            "password": "your password",
+            "username": "operator"
+          }
+        ]
+      },
+      "OperatorActionOut": {
+        "properties": {
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp",
+            "description": "When it was done (UTC)."
+          },
+          "action": {
+            "type": "string",
+            "title": "Action",
+            "description": "`settings_change` or `locker_unlock`."
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "description": "What exactly, e.g. `cooldown_s=60 (was 300)` or `manual unlock`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "timestamp",
+          "action",
+          "detail"
+        ],
+        "title": "OperatorActionOut",
+        "description": "One entry of `GET /operator-actions`.",
+        "examples": [
+          {
+            "action": "locker_unlock",
+            "detail": "manual unlock",
+            "timestamp": "2026-11-20T12:00:00Z"
+          }
+        ]
+      },
+      "PiStatusOut": {
+        "properties": {
+          "timestamp": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp",
+            "description": "When the Pi measured the values (UTC), or null if none stored yet."
+          },
+          "cpu_temp_c": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Temp C",
+            "description": "CPU temperature, \u00b0C."
+          },
+          "cpu_load_1m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Load 1M",
+            "description": "Load average over 1 minute (running processes; the Pi 5 has 4 cores)."
+          },
+          "disk_used_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Used Pct",
+            "description": "SD card in use, %."
+          }
+        },
+        "type": "object",
+        "required": [
+          "timestamp",
+          "cpu_temp_c",
+          "cpu_load_1m",
+          "disk_used_pct"
+        ],
+        "title": "PiStatusOut",
+        "description": "Answer to `GET /pi-status`: the newest Pi health message (Pi status script, #38).\n\nAll fields are null until the first message is stored.",
+        "examples": [
+          {
+            "cpu_load_1m": 0.41,
+            "cpu_temp_c": 52.3,
+            "disk_used_pct": 23.7,
+            "timestamp": "2026-11-20T12:00:00Z"
+          }
+        ]
+      },
+      "PressIn": {
+        "properties": {
+          "station_id": {
+            "type": "string",
+            "title": "Station Id",
+            "description": "Station that sent the message."
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp",
+            "description": "When it happened. ISO 8601, UTC, with Z, e.g. 2026-11-20T11:42:05Z."
+          },
+          "temperature_c": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature C",
+            "description": "Temperature, \u00b0C."
+          },
+          "humidity_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Humidity Pct",
+            "description": "Relative humidity, %."
+          },
+          "light_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Light Pct",
+            "description": "Light, % of sensor range (0 = dark, 100 = full sun)."
+          },
+          "pressure_hpa": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pressure Hpa",
+            "description": "Air pressure, hPa."
+          },
+          "soil_moisture_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Soil Moisture Pct",
+            "description": "Soil moisture, % (0 = dry, 100 = wet)."
+          },
+          "tvoc_ppb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tvoc Ppb",
+            "description": "TVOC from the SGP30, ppb."
+          },
+          "eco2_ppm": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eco2 Ppm",
+            "description": "Estimated CO2 (eCO2) from the SGP30, ppm."
+          },
+          "press_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Press Id",
+            "description": "Unique id of this press (UUID), made by the device. Kept the same when the device sends the press again, so the back end can recognise the resend."
+          },
+          "motion_count_10min": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Motion Count 10Min",
+            "description": "Passers-by counted by the ultrasonic sensor in the last 10 minutes (#88)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "station_id",
+          "timestamp"
+        ],
+        "title": "PressIn",
+        "description": "Body of `POST /presses`: one button press with all readings.",
+        "examples": [
+          {
+            "eco2_ppm": 450,
+            "humidity_pct": 62.0,
+            "light_pct": 71.3,
+            "motion_count_10min": 14,
+            "press_id": "3f6c2a9e-8b1d-4e7a-9c55-0d2b7e41a6f3",
+            "pressure_hpa": 1016.8,
+            "soil_moisture_pct": 38.5,
+            "station_id": "deusto-ria-01",
+            "temperature_c": 17.4,
+            "timestamp": "2026-11-20T11:42:05Z",
+            "tvoc_ppb": 120
+          }
+        ]
+      },
+      "PressOut": {
+        "properties": {
+          "result": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "cooldown",
+              "daily_cap"
+            ],
+            "title": "Result",
+            "description": "accepted, or why the press did not count (cooldown / daily_cap)."
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "description": "Accepted presses in the current cycle, after this press. Equal to presses_per_plant on the press that unlocks a plant."
+          },
+          "presses_per_plant": {
+            "type": "integer",
+            "title": "Presses Per Plant",
+            "description": "Accepted presses needed for one plant."
+          }
+        },
+        "type": "object",
+        "required": [
+          "result",
+          "count",
+          "presses_per_plant"
+        ],
+        "title": "PressOut",
+        "description": "Answer to `POST /presses`.",
+        "examples": [
+          {
+            "count": 7,
+            "presses_per_plant": 10,
+            "result": "accepted"
+          }
+        ]
+      },
+      "ReadingIn": {
+        "properties": {
+          "station_id": {
+            "type": "string",
+            "title": "Station Id",
+            "description": "Station that sent the message."
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp",
+            "description": "When it happened. ISO 8601, UTC, with Z, e.g. 2026-11-20T11:42:05Z."
+          },
+          "temperature_c": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature C",
+            "description": "Temperature, \u00b0C."
+          },
+          "humidity_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Humidity Pct",
+            "description": "Relative humidity, %."
+          },
+          "light_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Light Pct",
+            "description": "Light, % of sensor range (0 = dark, 100 = full sun)."
+          },
+          "pressure_hpa": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pressure Hpa",
+            "description": "Air pressure, hPa."
+          },
+          "soil_moisture_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Soil Moisture Pct",
+            "description": "Soil moisture, % (0 = dry, 100 = wet)."
+          },
+          "tvoc_ppb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tvoc Ppb",
+            "description": "TVOC from the SGP30, ppb."
+          },
+          "eco2_ppm": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eco2 Ppm",
+            "description": "Estimated CO2 (eCO2) from the SGP30, ppm."
+          },
+          "motion_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Motion Count",
+            "description": "Passers-by counted by the ultrasonic sensor during the interval (#88)."
+          },
+          "interval_s": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval S",
+            "description": "Length of the counting interval, seconds."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "station_id",
+          "timestamp"
+        ],
+        "title": "ReadingIn",
+        "description": "Body of `POST /readings`: a timed sensor reading.",
+        "examples": [
+          {
+            "eco2_ppm": 445,
+            "humidity_pct": 61.5,
+            "interval_s": 600,
+            "light_pct": 69.8,
+            "motion_count": 9,
+            "pressure_hpa": 1016.7,
+            "soil_moisture_pct": 38.4,
+            "station_id": "deusto-ria-01",
+            "temperature_c": 17.6,
+            "timestamp": "2026-11-20T11:45:00Z",
+            "tvoc_ppb": 115
+          }
+        ]
+      },
+      "ReadingOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "received",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ReadingOut",
+        "description": "Answer to `POST /readings`.",
+        "examples": [
+          {
+            "status": "received"
+          }
+        ]
+      },
+      "ReportDayOut": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "presses": {
+            "type": "integer",
+            "title": "Presses",
+            "description": "Accepted presses."
+          },
+          "passersby": {
+            "type": "integer",
+            "title": "Passersby",
+            "description": "Passers-by counted (sum of footfall motion_count)."
+          },
+          "plants_target": {
+            "type": "integer",
+            "title": "Plants Target",
+            "description": "Plants earned by presses (rewards, trigger target)."
+          },
+          "plants_manual": {
+            "type": "integer",
+            "title": "Plants Manual",
+            "description": "Manual unlocks (rewards, trigger manual)."
+          },
+          "presses_per_100_passersby": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Presses Per 100 Passersby",
+            "description": "presses / passersby * 100. null if no passers-by were counted."
+          },
+          "temperature_c": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature C"
+          },
+          "humidity_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Humidity Pct"
+          },
+          "light_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Light Pct"
+          },
+          "pressure_hpa": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pressure Hpa"
+          },
+          "soil_moisture_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Soil Moisture Pct"
+          },
+          "tvoc_ppb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tvoc Ppb"
+          },
+          "eco2_ppm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eco2 Ppm"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date",
+          "presses",
+          "passersby",
+          "plants_target",
+          "plants_manual",
+          "presses_per_100_passersby"
+        ],
+        "title": "ReportDayOut",
+        "description": "One counted day: counts (0 if none) and the daily sensor averages (null if none)."
+      },
+      "ReportEnvironmentOut": {
+        "properties": {
+          "temperature_c": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature C"
+          },
+          "humidity_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Humidity Pct"
+          },
+          "light_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Light Pct"
+          },
+          "pressure_hpa": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pressure Hpa"
+          },
+          "soil_moisture_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Soil Moisture Pct"
+          },
+          "tvoc_ppb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tvoc Ppb"
+          },
+          "eco2_ppm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eco2 Ppm"
+          }
+        },
+        "type": "object",
+        "title": "ReportEnvironmentOut",
+        "description": "Average of each `environment` field. null = no reading."
+      },
+      "ReportHourOut": {
+        "properties": {
+          "hour": {
+            "type": "integer",
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Hour",
+            "description": "Local clock hour, 0 to 23."
+          },
+          "median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median",
+            "description": "Median presses in this hour over the days counted (0 for a day without presses in it). null if no day is counted."
+          },
+          "average": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average",
+            "description": "Average, same days as `median`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "hour",
+          "median",
+          "average"
+        ],
+        "title": "ReportHourOut",
+        "description": "Accepted presses in one clock hour (e.g. 17 = 17:00-17:59 local), per counted day."
+      },
+      "ReportOut": {
+        "properties": {
+          "range": {
+            "type": "string",
+            "enum": [
+              "24h",
+              "7d",
+              "30d"
+            ],
+            "title": "Range",
+            "description": "24h = today only (local 00:00 until now), 7d / 30d = the last 7 / 30 local days."
+          },
+          "from": {
+            "type": "string",
+            "format": "date",
+            "title": "From",
+            "description": "First day of the range (local)."
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "title": "To",
+            "description": "Last day of the range: today (local), so far."
+          },
+          "first_day": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Day",
+            "description": "First day with any data in the range; days are counted from here. null if there is no data."
+          },
+          "days_counted": {
+            "type": "integer",
+            "title": "Days Counted",
+            "description": "Days from first_day to today, both included."
+          },
+          "presses": {
+            "$ref": "#/components/schemas/ReportPressesOut"
+          },
+          "by_hour": {
+            "items": {
+              "$ref": "#/components/schemas/ReportHourOut"
+            },
+            "type": "array",
+            "title": "By Hour",
+            "description": "24 entries, hour 0 to 23."
+          },
+          "daily": {
+            "items": {
+              "$ref": "#/components/schemas/ReportDayOut"
+            },
+            "type": "array",
+            "title": "Daily",
+            "description": "One entry per counted day, oldest first."
+          },
+          "environment_averages": {
+            "$ref": "#/components/schemas/ReportEnvironmentOut",
+            "description": "Average of the daily averages (every day weighs the same)."
+          },
+          "weekly": {
+            "items": {
+              "$ref": "#/components/schemas/ReportWeekOut"
+            },
+            "type": "array",
+            "title": "Weekly",
+            "description": "Oldest first."
+          },
+          "plants": {
+            "$ref": "#/components/schemas/ReportPlantsOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "range",
+          "from",
+          "to",
+          "first_day",
+          "days_counted",
+          "presses",
+          "by_hour",
+          "daily",
+          "environment_averages",
+          "weekly",
+          "plants"
+        ],
+        "title": "ReportOut",
+        "description": "Answer to `GET /report`: averages, medians and trends (#44)."
+      },
+      "ReportPlantsOut": {
+        "properties": {
+          "total_target": {
+            "type": "integer",
+            "title": "Total Target",
+            "description": "Earned by presses."
+          },
+          "total_manual": {
+            "type": "integer",
+            "title": "Total Manual",
+            "description": "Manual unlocks on the web page."
+          }
+        },
+        "type": "object",
+        "required": [
+          "total_target",
+          "total_manual"
+        ],
+        "title": "ReportPlantsOut",
+        "description": "Plants given out in the days counted."
+      },
+      "ReportPressesOut": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Accepted presses in the days counted."
+          },
+          "average_per_day": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average Per Day",
+            "description": "total / days_counted. null if no day is counted."
+          },
+          "median_per_day": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Per Day",
+            "description": "Middle value of the daily presses (half the days had fewer, half more). null if no day is counted."
+          },
+          "best_day": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DayCountOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Day with the most accepted presses (the earliest on a tie). null if total is 0."
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "average_per_day",
+          "median_per_day",
+          "best_day"
+        ],
+        "title": "ReportPressesOut",
+        "description": "Accepted presses per day over the days counted."
+      },
+      "ReportWeekOut": {
+        "properties": {
+          "week_start": {
+            "type": "string",
+            "format": "date",
+            "title": "Week Start",
+            "description": "The Monday."
+          },
+          "days": {
+            "type": "integer",
+            "title": "Days",
+            "description": "Counted days in this week, 1 to 7."
+          },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial",
+            "description": "True if fewer than 7 days are counted: the current week, or the first week of the range / of the data."
+          },
+          "presses": {
+            "type": "integer",
+            "title": "Presses"
+          },
+          "passersby": {
+            "type": "integer",
+            "title": "Passersby"
+          },
+          "plants_target": {
+            "type": "integer",
+            "title": "Plants Target",
+            "description": "Plants earned by presses (rewards, trigger target)."
+          },
+          "plants_manual": {
+            "type": "integer",
+            "title": "Plants Manual",
+            "description": "Manual unlocks (rewards, trigger manual)."
+          },
+          "change_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Pct",
+            "description": "Change in presses vs the week before, in %. Only for two full weeks: null if this week or the week before is partial (so also for the first week), or when the week before had 0 presses."
+          }
+        },
+        "type": "object",
+        "required": [
+          "week_start",
+          "days",
+          "partial",
+          "presses",
+          "passersby",
+          "plants_target",
+          "plants_manual",
+          "change_pct"
+        ],
+        "title": "ReportWeekOut",
+        "description": "One Monday-to-Sunday local week (only the counted days in it)."
+      },
+      "SessionOut": {
+        "properties": {
+          "logged_in": {
+            "type": "boolean",
+            "title": "Logged In",
+            "description": "True if this browser has a valid session."
+          }
+        },
+        "type": "object",
+        "required": [
+          "logged_in"
+        ],
+        "title": "SessionOut",
+        "description": "Answer to `POST /login`, `POST /logout` and `GET /session`.",
+        "examples": [
+          {
+            "logged_in": true
+          }
+        ]
+      },
+      "SettingsIn": {
+        "properties": {
+          "cooldown_s": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cooldown S",
+            "description": "Min. seconds between two accepted presses. At least 1: InfluxDB keeps whole seconds, and the duplicate check (#81) relies on two accepted presses never being in the same second."
+          },
+          "daily_cap": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Cap",
+            "description": "Max. accepted presses per day (Europe/Madrid)."
+          },
+          "presses_per_plant": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Presses Per Plant",
+            "description": "Accepted presses for one plant, 1 to 10 (the LED bar has 10 LEDs). Applies from the next round."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SettingsIn",
+        "description": "Body of `PUT /settings`: any of the three values (the others stay as they are).",
+        "examples": [
+          {
+            "cooldown_s": 60
+          },
+          {
+            "presses_per_plant": 5
+          }
+        ]
+      },
+      "SettingsOut": {
+        "properties": {
+          "cooldown_s": {
+            "type": "integer",
+            "title": "Cooldown S",
+            "description": "Min. seconds between two accepted presses."
+          },
+          "daily_cap": {
+            "type": "integer",
+            "title": "Daily Cap",
+            "description": "Max. accepted presses per day (Europe/Madrid)."
+          },
+          "presses_per_plant": {
+            "type": "integer",
+            "title": "Presses Per Plant",
+            "description": "Stored setting. Applies from the next round (next plant)."
+          },
+          "presses_per_plant_active": {
+            "type": "integer",
+            "title": "Presses Per Plant Active",
+            "description": "Target of the CURRENT round (what GET /status shows). Differs from presses_per_plant after a change in the middle of a round."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "env",
+              "web"
+            ],
+            "title": "Source",
+            "description": "env = start values from .env (first start), web = changed on the web page."
+          },
+          "changed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Changed At",
+            "description": "When these settings were stored (UTC)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "cooldown_s",
+          "daily_cap",
+          "presses_per_plant",
+          "presses_per_plant_active",
+          "source",
+          "changed_at"
+        ],
+        "title": "SettingsOut",
+        "description": "Answer to `GET /settings` and `PUT /settings`.",
+        "examples": [
+          {
+            "changed_at": "2026-11-20T12:00:00Z",
+            "cooldown_s": 300,
+            "daily_cap": 50,
+            "presses_per_plant": 5,
+            "presses_per_plant_active": 10,
+            "source": "web"
+          }
+        ]
+      },
+      "StatusOut": {
+        "properties": {
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "description": "Accepted presses in the current cycle."
+          },
+          "presses_per_plant": {
+            "type": "integer",
+            "title": "Presses Per Plant",
+            "description": "Accepted presses needed for one plant."
+          },
+          "last_press": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Press",
+            "description": "Time of the newest accepted press (UTC), or null if there is none yet."
+          },
+          "presses_today": {
+            "type": "integer",
+            "title": "Presses Today",
+            "description": "Accepted presses since local midnight (Europe/Madrid). The same day as the daily cap."
+          },
+          "online": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Online",
+            "description": "Device script online (from MQTT status), or null if no status has arrived yet since the back end started."
+          },
+          "locker": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "locked",
+                  "open"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locker",
+            "description": "Plant cupboard: locked / open, or null if no status yet."
+          },
+          "status_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Time",
+            "description": "Timestamp of the newest status message, or the time the back end received it if the message had none (e.g. the device's last will). UTC, or null if no status yet."
+          }
+        },
+        "type": "object",
+        "required": [
+          "count",
+          "presses_per_plant",
+          "last_press",
+          "presses_today",
+          "online",
+          "locker",
+          "status_time"
+        ],
+        "title": "StatusOut",
+        "description": "Answer to `GET /status`: progress toward the next plant, and station status.\n\nonline / locker / status_time come from the newest MQTT status message.",
+        "examples": [
+          {
+            "count": 7,
+            "last_press": "2026-11-20T11:42:05Z",
+            "locker": "locked",
+            "online": true,
+            "presses_per_plant": 10,
+            "presses_today": 3,
+            "status_time": "2026-11-20T11:58:13Z"
+          }
+        ]
+      },
+      "UnlockOut": {
+        "properties": {
+          "sent": {
+            "type": "boolean",
+            "const": true,
+            "title": "Sent",
+            "description": "The unlock command was handed to the broker."
+          },
+          "command_id": {
+            "type": "string",
+            "title": "Command Id",
+            "description": "ID of the MQTT unlock command (also in the device log)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "sent",
+          "command_id"
+        ],
+        "title": "UnlockOut",
+        "description": "Answer to `POST /locker/unlock`.",
+        "examples": [
+          {
+            "command_id": "c-8a7b6c5d4e3f42a1b0c9d8e7f6a5b4c3",
+            "sent": true
+          }
+        ]
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "WeatherOut": {
+        "properties": {
+          "temp_c": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temp C",
+            "description": "Air temperature at 2 m, \u00b0C."
+          },
+          "humidity_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Humidity Pct",
+            "description": "Relative humidity at 2 m, %."
+          },
+          "precipitation_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precipitation Mm",
+            "description": "Rain + showers + snow in the preceding 15 min, mm."
+          },
+          "wind_kmh": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wind Kmh",
+            "description": "Wind speed at 10 m, km/h."
+          },
+          "cloud_cover_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cloud Cover Pct",
+            "description": "Cloud cover, %."
+          },
+          "weather_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weather Code",
+            "description": "WMO weather code, e.g. 0 = clear sky, 3 = overcast, 61 = slight rain."
+          },
+          "is_day": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Day",
+            "description": "True between sunrise and sunset."
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At",
+            "description": "When Open-Meteo observed the values (UTC), or null if none fetched yet."
+          },
+          "fetched_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetched At",
+            "description": "When the back end fetched them (UTC), or null if none fetched yet."
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale",
+            "description": "True if the values are older than 1 hour, or none fetched yet."
+          },
+          "source": {
+            "type": "string",
+            "const": "Open-Meteo",
+            "title": "Source",
+            "description": "Where the weather comes from."
+          },
+          "attribution": {
+            "type": "string",
+            "title": "Attribution",
+            "description": "Text the page must show next to the weather."
+          },
+          "attribution_url": {
+            "type": "string",
+            "title": "Attribution Url",
+            "description": "Link for the attribution text."
+          }
+        },
+        "type": "object",
+        "required": [
+          "temp_c",
+          "humidity_pct",
+          "precipitation_mm",
+          "wind_kmh",
+          "cloud_cover_pct",
+          "weather_code",
+          "is_day",
+          "observed_at",
+          "fetched_at",
+          "stale",
+          "source",
+          "attribution",
+          "attribution_url"
+        ],
+        "title": "WeatherOut",
+        "description": "Answer to `GET /weather`: newest outdoor weather from Open-Meteo (#36).\n\nThe values are null until the first fetch worked (then `stale` is true).",
+        "examples": [
+          {
+            "attribution": "Weather data by Open-Meteo.com",
+            "attribution_url": "https://open-meteo.com/",
+            "cloud_cover_pct": 92.0,
+            "fetched_at": "2026-12-07T13:52:10Z",
+            "humidity_pct": 81.0,
+            "is_day": true,
+            "observed_at": "2026-12-07T13:45:00Z",
+            "precipitation_mm": 0.3,
+            "source": "Open-Meteo",
+            "stale": false,
+            "temp_c": 13.2,
+            "weather_code": 61,
+            "wind_kmh": 11.5
+          }
+        ]
+      }
+    }
+  }
+}

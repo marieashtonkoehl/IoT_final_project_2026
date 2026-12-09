@@ -184,6 +184,7 @@ Step by step, with a reboot test → [deploy/README.md → Start everything afte
 |---|---|
 | Web page (login) | `http://<pi-hostname>.local:8000/` |
 | API docs (OpenAPI) | `http://<pi-hostname>.local:8000/docs` |
+| API spec (exported) | [docs/openapi.json](docs/openapi.json) in the repo; to view it without the Pi, paste it into https://editor.swagger.io |
 
 Both are served by FastAPI. The port is `API_PORT` in `.env`.
 
