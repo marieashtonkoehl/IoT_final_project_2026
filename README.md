@@ -5,14 +5,7 @@ IoT Final Project · ADIoT 2026-27 · University of Deusto · Theme: *IoT for Re
 
 Team: Elisa Caldini · Hannah Kleutgens · Marie Sophie Köhl
 
-> Status: **Sprint 1: in progress.** This README describes the planned system; sections marked *(planned)* will be filled in as the code lands.
-
-> **🔓 Still open:**
-> - map library for the web page ([#46](https://github.com/marieashtonkoehl/IoT_final_project_2026/issues/46))
-> - alert channel ([#42](https://github.com/marieashtonkoehl/IoT_final_project_2026/issues/42))
-> - edge AI ([#48](https://github.com/marieashtonkoehl/IoT_final_project_2026/issues/48))
->
-> Everything else is decided ([#58](https://github.com/marieashtonkoehl/IoT_final_project_2026/issues/58)) — see [docs/architecture.md](docs/architecture.md).
+> Status: **MVP**, release `v1.0.0`.
 
 ---
 
@@ -27,6 +20,21 @@ Every press is stored together with the conditions at that moment — temperatur
 - **For operators and partners (Ayuntamiento)**: a web page with login: charts, station status, map, settings and manual locker opening.
 - **Fair use**: a cooldown between presses and a daily cap stop one person from emptying the lockers.
 - **Privacy**: no camera or microphone; the distance sensor only counts people walking past.
+
+## Features
+
+| Feature | What it does | Details |
+|---|---|---|
+| Cooldown + daily cap | The back end accepts a press only after the cooldown and below the daily cap (Europe/Madrid day); rejected presses are stored too. Values can be changed on the web page | [architecture.md: one button press](docs/architecture.md#data-flow-one-button-press) |
+| LED bar + locker cycle | The LED bar shows the progress; when it is full the servo opens the locker and locks it again after `LATCH_RELOCK_SECONDS` (default 60 s) | [device/README.md](device/README.md#device-script-26) |
+| Rewards / manual unlock | Every unlock is stored (`rewards`, trigger `target` or `manual`); logged-in operators can open the locker from the web page | [architecture.md: one button press](docs/architecture.md#data-flow-one-button-press) |
+| Push alerts (#42) | ntfy notifications: station offline, dry soil, Pi hot, disk full, plant earned, unlock failed | [architecture.md: other data flows](docs/architecture.md#other-data-flows) |
+| Map (#46) | Leaflet map with the station, planned sites and Bilbao green spaces | [frontend/README.md](frontend/README.md) |
+| Weather + air quality | Outdoor weather from Open-Meteo (#36), official air quality from Open Data Euskadi (#47) | [architecture.md: REST endpoints](docs/architecture.md#rest-endpoints) |
+| Analytics report (#44) | `GET /report`: presses per day and per hour, weekly trend, plants, sensor averages | [architecture.md: analytics report](docs/architecture.md#analytics-report) |
+| Pi health (#38) | Cron script sends CPU temperature, load and disk usage every 5 min | [deploy/README.md](deploy/README.md#pi-status-script-cron-38) |
+| Offline buffer (#83) | The device keeps presses and readings in a CSV file while the back end is down and sends them later | [device/README.md](device/README.md#device-script-26) |
+| Night mode (#57) | In the dark the LEDs stay off and presses are ignored | [device/README.md](device/README.md#device-script-26) |
 
 ## System overview
 
@@ -54,11 +62,11 @@ Every press is stored together with the conditions at that moment — temperatur
  │                                                                   └──────────────────┘  │
  │                                                                                         │
  └─────────────────────────────────────────────────────────────────────────────────────────┘
-   ▲ external data: weather (Euskalmet / Open-Meteo), air quality (Open Data Euskadi),
-     Bilbao parks & green spaces (open data) → fetched by the back end
+   ▲ external data, fetched by the back end: outdoor weather (Open-Meteo),
+     official air quality (Open Data Euskadi). Bilbao green spaces: static file in frontend/data/
 ```
 
-Everything runs on the Raspberry Pi 5.
+Everything runs on the Raspberry Pi 5. Full diagram and components → [docs/architecture.md](docs/architecture.md).
 
 Three parts:
 
@@ -66,23 +74,26 @@ Three parts:
 |---|---|---|
 | **Device script** | `device/` | Reads all sensors, drives LED bar and servo latch, sends presses and readings to the back end (REST), publishes station status and receives commands (MQTT). Runs as a systemd service |
 | **Back end** | `backend/` | FastAPI: REST API (documented with OpenAPI), cooldown + daily cap rules, storage in InfluxDB 2, commands to the device over MQTT, login, external APIs, alerts, analytics. Runs as a systemd service |
-| **Front end** | `frontend/` | Web page for operators and partners, with login: charts and live gauges (Apache ECharts), status, progress, map, settings, manual unlock. Served by FastAPI |
+| **Front end** | `frontend/` | Web page for operators and partners, with login: charts and live gauges (Apache ECharts), status, progress, map (Leaflet), settings, manual unlock. Served by FastAPI |
 
 ## Hardware
 
-| Type | Component | Interface | Used for |
-|---|---|---|---|
-| Sensor | Large LED push button | Digital GPIO | Registers a pollinator sighting |
-| Sensor | Ultrasonic distance sensor | Digital GPIO | Counts passers-by (checks whether press numbers are realistic) |
-| Sensor | Temperature & humidity | I2C / digital *(check model)* | Conditions at each press |
-| Sensor | Light | Analogue (HAT ADC) | Sun / shade at each press |
-| Sensor | Barometer | I2C | Air pressure → weather trend |
-| Sensor | Soil moisture | Analogue (HAT ADC) | Moisture of the planting bed → "please water" reminder |
-| Sensor | SGP30 (VOC + eCO2) | I2C | Air conditions at each press: TVOC and estimated CO2. Indoor air-quality sensor, so outdoor values are indicative |
-| Actuator | LED bar | Digital | Progress towards the next plant |
-| Actuator | Servo latch | PWM | Unlocks the plant locker; locks again after 60 s |
+All parts plug into the Grove Base HAT on the Pi.
 
-Exact pin/port wiring → [wiki: Hardware & wiring](../../wiki) *(planned)*.
+| Type | Component | Interface (port) | Used for |
+|---|---|---|---|
+| Sensor | Large LED push button | Digital (D5) | Registers a pollinator sighting |
+| Sensor | Ultrasonic distance sensor v2.0 | Digital (D22) | Counts passers-by (checks whether press numbers are realistic) |
+| Sensor | Temperature & humidity: BME280 (same chip as the barometer) | I2C, address 0x76 or 0x77 | Conditions at each press |
+| Sensor | Barometer: BME280 | I2C, address 0x76 or 0x77 | Air pressure → weather trend |
+| Sensor | Light | Analogue (A0, HAT ADC) | Sun / shade at each press |
+| Sensor | Soil moisture | Analogue (A2, HAT ADC) | Moisture of the planting bed → "please water" reminder |
+| Sensor | SGP30 (VOC + eCO2) | I2C, address 0x58 | Air conditions at each press: TVOC and estimated CO2. Indoor air-quality sensor, so outdoor values are indicative |
+| Actuator | LED bar v2.0 | Digital (D18) | Progress towards the next plant |
+| Actuator | Servo latch | PWM (GPIO12) | Unlocks the plant locker; locks again after `LATCH_RELOCK_SECONDS` (default 60 s) |
+
+- One BME280 gives temperature, humidity and air pressure. The driver (`device/sensors.py`) also accepts a BMP280; that chip has no humidity, so `humidity_pct` is then `null`.
+- Wiring (ports, GPIO pins, I2C addresses) → [docs/wiring.md](docs/wiring.md), the main reference. Extra: [wiki: Hardware](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2339-issue-%E2%80%90-Hardware).
 
 ## Data
 
@@ -92,6 +103,7 @@ The device script sends each press to the back end as one JSON message (`POST /p
 {
   "station_id": "deusto-ria-01",
   "timestamp": "2026-11-20T11:42:05Z",
+  "press_id": "3f6c2a9e-8b1d-4e7a-9c55-0d2b7e41a6f3",
   "temperature_c": 17.4,
   "humidity_pct": 62.0,
   "light_pct": 71.3,
@@ -105,27 +117,34 @@ The device script sends each press to the back end as one JSON message (`POST /p
 
 The back end decides if the press counts (cooldown, daily cap) and stores it either way. Full message formats and database measurements: [docs/data-model.md](docs/data-model.md).
 
-The web page shows this data in several ways *(planned)*: presses per day and per hour, live gauges of current conditions, presses against temperature / light / humidity, a "good / fair / poor for pollinators" level, plants unlocked, and the trend before and after planting.
+The web page (`frontend/index.html`) has four tabs:
+
+- **Dashboard**: progress towards the next plant, live gauges, good / fair / poor levels, outdoor weather and air quality, "Please water the plants" reminder, presses per day and per hour, sightings vs passers-by and vs conditions, and the analytics report (24 h / 7 d / 30 d).
+- **Map**: the station, planned sites and Bilbao green spaces.
+- **The station**: the station explained, with live numbers and the exploded view.
+- **Operations** (login): manual unlock, settings (cooldown, daily cap, presses per plant), Pi health, operator actions.
+
+Details → [frontend/README.md](frontend/README.md).
 
 ## Repository structure
 
 ```
-device/            Sensor + actuator script for the Raspberry Pi
-  tests/           One small test script per sensor / actuator
-backend/app/       API application (API, rules, storage, external APIs)
-frontend/          Web page (charts, status, progress, map), served by FastAPI
-deploy/            Setup files for running the station on the Pi (Docker Compose, systemd, cron)
-docs/              Architecture, data model, diagrams
-scripts/           Helper scripts around the project (e.g. Pi status report)
+device/            Device script for the Raspberry Pi (sensors, LED bar, locker, offline buffer)
+  tests/           One small hardware test script per sensor / actuator
+  unit_tests/      pytest tests for the device logic (no hardware needed)
+backend/app/       Back end: API, rules, storage, MQTT, login, external APIs, alerts, analytics
+backend/tests/     pytest tests for the back end
+frontend/          Web page (charts, status, map, operations), served by FastAPI
+deploy/            Docker Compose (InfluxDB, Mosquitto), systemd units, cron, setup steps
+docs/              Architecture, data model, wiring, exported OpenAPI spec
+scripts/           Helper scripts: Pi status report, login password hash
 ```
 
-Architecture diagram and data model → **[docs/architecture.md](docs/architecture.md)**.
+Each folder has its own README with its files, how to run them and the settings they need (see [Documentation](#documentation)).
 
-How we work with branches, issues, pull requests and the board → **[CONTRIBUTING.md](CONTRIBUTING.md)**.
+## Installation and running
 
-## Deployment *(planned)*
-
-Everything runs on one Raspberry Pi 5 for the MVP: InfluxDB 2 and Mosquitto in Docker, the back end and the device script as systemd services, the Pi status script from cron.
+Everything runs on one Raspberry Pi 5: InfluxDB 2 and Mosquitto in Docker, the back end and the device script as systemd services, the Pi status script from cron.
 
 ### 1. Get the code onto the Pi
 
@@ -137,48 +156,37 @@ cd IoT_final_project_2026
 
 ### 2. Python environment
 
-Uses the Grove library set up in Lab 4 ( Grove library / gpiozero).
+The device script uses the system-installed Grove library (set up in Lab 4), so the venv needs `--system-site-packages`.
 
 ```bash
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
-pip install -r requirements.txt     # package list not added yet
+pip install -r backend/requirements.txt    # back end (and pytest for the tests)
+pip install -r device/requirements.txt     # device script and Pi status script
 ```
 
 ### 3. Secrets and settings
 
 ```bash
 cp .env.example .env
-nano .env        # fill in InfluxDB token, login password hash, start values
+nano .env        # fill in DB_TOKEN, DB_ADMIN_PASSWORD, login, start values
 ```
 
-`.env` is in `.gitignore` and must **never** be committed, the repository is public. More in [CONTRIBUTING.md § 8](CONTRIBUTING.md#8-secrets-and-settings).
+- Every setting is explained in [.env.example](.env.example).
+- `.env` is in `.gitignore` and must **never** be committed, the repository is public. More in [CONTRIBUTING.md § 8](CONTRIBUTING.md#8-secrets-and-settings).
 
-### 4. Database and message broker (Docker)
+### 4. Database, broker, services and cron
 
-InfluxDB 2 and Mosquitto run in Docker, from one file: `deploy/compose.yaml`. Full steps and tests → [deploy/README.md](deploy/README.md).
+Full steps with checks and a reboot test → [deploy/README.md](deploy/README.md). In short:
 
-```bash
-ln -s ../.env deploy/.env    # once: compose reads .env from deploy/
-cd deploy
-mkdir -p data/influxdb/data data/influxdb/config data/mosquitto/data data/mosquitto/log
-sudo chown -R 1883:1883 data/mosquitto   # Mosquitto runs as user 1883 and must be able to write here
-docker compose up -d
-```
+- **InfluxDB 2 + Mosquitto**: `docker compose up -d` in `deploy/` (one bucket `pollinator`, retention "never"; both ports bound to `127.0.0.1`).
+- **Back end and device script**: systemd units `deploy/pollinator-backend.service` and `deploy/pollinator-device.service`.
+- **Pi status script**: one crontab line, every 5 min.
+- **Logs**: `logs/backend.log`, `logs/device.log`, `logs/pi_health.log` (rotated at 1 MB), and `journalctl -u <service>`.
 
-- InfluxDB 2: one bucket `pollinator`, retention "never". Set up on first start from the `DB_*` values in `.env` (generate token and password with `openssl rand -hex 32`).
-- Mosquitto: port 1883 bound to `127.0.0.1`, so only programs on the Pi can reach it. The campus network blocks some outbound ports, so the broker runs locally on the station.
+To run the back end or the device script by hand → [backend/README.md](backend/README.md), [device/README.md](device/README.md).
 
-### 5. Start the programs so they run after a reboot
-
-- **Back end (FastAPI)** and **device script**: one systemd service each, `deploy/pollinator-backend.service` and `deploy/pollinator-device.service`. Copy them to `/etc/systemd/system/`, then `sudo systemctl enable --now <service>`.
-- **InfluxDB and Mosquitto**: restarted by Docker (`restart: unless-stopped`).
-- **Pi status script** *(#38)*: one crontab line (`crontab -e`) that runs `scripts/pi_health.py` every 5 minutes with the project's `.venv` Python (CPU temperature, load and disk usage over MQTT; see `deploy/README.md`).
-- **Logs**: `logs/backend.log`, `logs/device.log` in the repo root (rotated at 1 MB), and `journalctl -u <service>`.
-
-Step by step, with a reboot test → [deploy/README.md → Start everything after reboot](deploy/README.md#start-everything-after-reboot-issue-37).
-
-### 6. Open it
+### 5. Open it
 
 | What | Address |
 |---|---|
@@ -186,18 +194,40 @@ Step by step, with a reboot test → [deploy/README.md → Start everything afte
 | API docs (OpenAPI) | `http://<pi-hostname>.local:8000/docs` |
 | API spec (exported) | [docs/openapi.json](docs/openapi.json) in the repo; to view it without the Pi, paste it into https://editor.swagger.io |
 
-Both are served by FastAPI. The port is `API_PORT` in `.env`.
+Web page and API docs are served by FastAPI. The port is `API_PORT` in `.env`.
 
 ### Scaling beyond the MVP
 
 The outdoor version replaces the Pi with a low-power microcontroller, LoRaWAN, and a solar panel + battery. The LoRaWAN network server forwards each press to the **same** REST endpoint as a webhook, so the back end and web page stay unchanged.
 
+## Running the tests
+
+pytest, no Pi, InfluxDB or broker needed: back end from `backend/` (`pytest -v`), device logic from the repo root (`python -m pytest device/unit_tests`). Details → [backend/README.md](backend/README.md#tests), [device/README.md](device/README.md#unit-tests).
+
+## Documentation
+
+| Document | What is in it |
+|---|---|
+| [Wiki](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki) | Extra material outside the repo (Home) |
+| [Wiki: Hardware](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2339-issue-%E2%80%90-Hardware) | Hardware page of the wiki |
+| [Wiki: Setup](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2339-issue-%E2%80%90-Setup) | Setup page of the wiki |
+| [Wiki: API](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2339-issue-%E2%80%90-API) | API page of the wiki |
+| [Wiki: Team decisions](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2358-issue) | Team decisions (#58) |
+| [docs/architecture.md](docs/architecture.md) | System diagram, components, REST endpoints (with login), analytics report, data flows, what was decided not to build |
+| [docs/data-model.md](docs/data-model.md) | JSON messages, MQTT topics, InfluxDB measurements, retention and privacy |
+| [docs/wiring.md](docs/wiring.md) | Ports, GPIO pins and I2C addresses of every sensor and actuator |
+| [docs/openapi.json](docs/openapi.json) | Exported OpenAPI spec of the REST API; how to regenerate it: [docs/README.md](docs/README.md#regenerate-openapijson) |
+| [docs/README.md](docs/README.md) | Index of `docs/`, how to regenerate `openapi.json`, wiki links |
+| [backend/README.md](backend/README.md) | Back end files, endpoints, how to run it, tests |
+| [device/README.md](device/README.md) | Device script, hardware tests, unit tests, how to run it |
+| [frontend/README.md](frontend/README.md) | Web page tabs, data sources, libraries |
+| [deploy/README.md](deploy/README.md) | Docker, systemd, cron, logs, reboot test on the Pi |
+| [scripts/README.md](scripts/README.md) | Pi status script and password hash script |
+| [.env.example](.env.example) | Every setting, with a short comment |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How we work: issues, branches, pull requests, board, secrets |
+
 ## Project management
 
 - **Board:** [GitHub Project — Pollinator Station](https://github.com/users/marieashtonkoehl/projects/5)
-- **Sprints:** Sprint 1 (3–17 Nov) · Sprint 2 (17 Nov–3 Dec) · Sprint 3 (3–11 Dec) · release `v1.0` on 11 Dec
+- **Sprints:** Sprint 1 (3–17 Nov) · Sprint 2 (17 Nov–3 Dec) · Sprint 3 (3–11 Dec) · release `v1.0.0` on 11 Dec
 - **Method:** SCRUM up to the MVP; every task is an issue, every change goes through a pull request.
-
-## License
-
-*(to be decided)*

@@ -10,7 +10,8 @@ What it does:
 - subscribes to MQTT (station status, Pi health) and publishes commands to the device (unlock, LED)
 - serves the web page (`frontend/`) and its REST endpoints, with one shared login
 - fetches outside data: outdoor weather from Open-Meteo every 15 min (#36) and official air quality from Open Data Euskadi (#47). The Bilbao green spaces on the web page map are a static GeoJSON file in `frontend/data/` (#46, #116), not fetched by the back end
-- serves the analytics report (`GET /report`, #44); alerts later (#42)
+- serves the analytics report (`GET /report`, #44)
+- sends push alerts to the team's phones with ntfy (#42)
 
 - `app/`: the server code itself
 - this folder: things about the server: README, list of Python packages, tests
@@ -21,21 +22,26 @@ Endpoints, messages and measurements → [docs/architecture.md](../docs/architec
 
 | File | What it does |
 |---|---|
+| `app/__init__.py` | Marks `app/` as a Python package |
 | `app/main.py` | Creates the FastAPI app, defines the endpoints, serves `frontend/` at `/` |
 | `app/models.py` | Pydantic models: the JSON the API accepts and returns (as in `docs/data-model.md`) |
 | `app/rules.py` | Cooldown, daily cap (Europe/Madrid day) and presses-per-plant decisions |
+| `app/conditions.py` | Good / fair / poor levels for `GET /conditions` (pollinators, air quality) and the dry-soil check (#43) |
+| `app/analytics.py` | Statistics for `GET /report` (#44): per day, per clock hour, per week, plants, sensor averages. Pure functions, no database code |
 | `app/storage.py` | Writes presses, readings, Pi health, rewards (unlocks), settings and operator actions to InfluxDB and reads them back (last accepted press, presses today, progress count, current settings). Keeps the progress and the current settings in memory. Also has a small in-memory store used by the tests |
 | `app/mqtt.py` | MQTT client (paho-mqtt): receives station status (kept in memory for `GET /status`) and Pi health (stored in `pi_status`), sends LED and unlock commands. Reconnects on its own |
 | `app/weather.py` | Outdoor weather from Open-Meteo (#36): background thread every `WEATHER_REFRESH_SECONDS`, cache in memory (for presses and `GET /weather`), `weather` points in InfluxDB. `WEATHER_ENABLED=false` turns it off |
 | `app/alerts.py` | Push alerts with ntfy (#42): station offline, dry soil, Pi hot, disk full, plant earned, unlock failed (broker down). Only on a change, cooldown per alert, sent in a background thread. `ALERT_TARGET` empty = off |
 | `app/air_quality.py` | Official outdoor air quality from Open Data Euskadi (#47): fetches the last 24 h of the station `OFFICIAL_AQ_STATION`, keeps the newest hour in memory (`AQ_CACHE_SECONDS`), old value or error when the API is down |
-| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT` (start values only, see below), `MAX_FUTURE_SKEW_SECONDS`, `MAX_UNLOCK_DELAY_SECONDS`, `ALERT_TARGET` / `ALERT_TOKEN` / `ALERT_COOLDOWN_SECONDS` , `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`, `API_HOST` / `API_PORT`, `SOIL_DRY_PCT`, `WEATHER_LAT` / `WEATHER_LON` / `WEATHER_REFRESH_SECONDS` / `WEATHER_ENABLED`, `LOG_DIR` and `OPERATOR_USERNAME` / `OPERATOR_PASSWORD_HASH` from the repo-root `.env` |
+| `app/config.py` | Reads `STATION_ID`, `PRESS_COOLDOWN_SECONDS`, `DAILY_PRESS_CAP`, `PRESSES_PER_PLANT` (start values only, see below), `MAX_FUTURE_SKEW_SECONDS`, `MAX_UNLOCK_DELAY_SECONDS`, `ALERT_TARGET` / `ALERT_TOKEN` / `ALERT_COOLDOWN_SECONDS`, `DB_URL` / `DB_ORG` / `DB_BUCKET` / `DB_TOKEN`, `BROKER_HOST` / `BROKER_PORT`, `API_HOST` / `API_PORT`, `SOIL_DRY_PCT`, `WEATHER_LAT` / `WEATHER_LON` / `WEATHER_REFRESH_SECONDS` / `WEATHER_ENABLED`, `OFFICIAL_AQ_URL` / `OFFICIAL_AQ_STATION` / `AQ_CACHE_SECONDS`, `LOG_DIR` and `OPERATOR_USERNAME` / `OPERATOR_PASSWORD_HASH` from the repo-root `.env` |
 | `app/auth.py` | Web page login (#60): password hash (PBKDF2), sessions in memory (8 h), the `require_login` dependency |
 | `app/__main__.py` | `python -m app`: starts the server with `API_HOST` / `API_PORT` from `.env`. Used by the systemd service |
 | `app/logging_setup.py` | Log to the console and to `logs/backend.log` (rotated at 1 MB, 5 old files). Runs once at start-up |
-| `tests/` | pytest tests |
+| `requirements.txt` | Python packages for the back end and its tests (`pip install -r backend/requirements.txt`) |
+| `pytest.ini` | pytest settings: run from `backend/`, tests in `tests/` |
+| `tests/` | pytest tests, see [Tests](#tests) |
 
-Endpoints so far: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`, `GET /pi-status`, `GET /weather`, `GET /report`, `GET /air-quality`, and for the operations page (#60, login required except the first three): `POST /login`, `POST /logout`, `GET /session`, `GET /settings`, `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Each unlock command sent when the target is reached also writes a `rewards` point (`trigger=target`, #41); none when the broker is down. A manual unlock (`POST /locker/unlock`) writes one with `trigger=manual` and the count at that moment (#111); broker down → `503` and no point. A press that earns the plant but is older than `MAX_UNLOCK_DELAY_SECONDS` (default 120, sent late from the offline buffer, #83) sends no unlock and writes no `rewards` point: the visitor has left.
+Endpoints: `GET /health`, `POST /presses`, `POST /readings`, `GET /status`, `GET /conditions`, `GET /api/dashboard`, `GET /pi-status`, `GET /weather`, `GET /report`, `GET /air-quality`, and for the operations page (#60, login required except the first three): `POST /login`, `POST /logout`, `GET /session`, `GET /settings`, `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Presses and readings are stored in InfluxDB. MQTT (#34): status and Pi health in, LED and unlock commands out. The back end also starts while the broker is down and connects when it comes up. Each unlock command sent when the target is reached also writes a `rewards` point (`trigger=target`, #41); none when the broker is down. A manual unlock (`POST /locker/unlock`) writes one with `trigger=manual` and the count at that moment (#111); broker down → `503` and no point. A press that earns the plant but is older than `MAX_UNLOCK_DELAY_SECONDS` (default 120, sent late from the offline buffer, #83) sends no unlock and writes no `rewards` point: the visitor has left.
 
 ## How to run
 
@@ -56,7 +62,7 @@ All commands start in the **repo root** (`IoT_final_project_2026/`).
 
 3. Settings: make sure `.env` exists in the repo root (`cp .env.example .env`). Without it, the defaults are used (cooldown 300 s, daily cap 50, 10 presses per plant). For a demo, set e.g. `PRESS_COOLDOWN_SECONDS=10`.
 
-  only **start values**: stored in InfluxDB (`settings`) on the first request, and from then on InfluxDB wins. To change them later, use `PUT /settings` (e.g. on <http://localhost:8000/docs>), not `.env`.
+   Cooldown, daily cap and presses per plant in `.env` are only **start values**: stored in InfluxDB (`settings`) on the first request, and from then on InfluxDB wins. To change them later, use `PUT /settings` (e.g. on <http://localhost:8000/docs>), not `.env`.
 
    The back end needs **InfluxDB** for `/presses`, `/readings` and `/status` (see [Run on the Pi with InfluxDB](#run-on-the-pi-with-influxdb)). Without it, those endpoints answer `503`; `/health`, `/docs` and the web page still work.
 
@@ -88,7 +94,7 @@ All commands start in the **repo root** (`IoT_final_project_2026/`).
 
 5. Open in a browser:
 
-   - <http://localhost:8000/>: placeholder web page (`frontend/index.html`)
+   - <http://localhost:8000/>: the web page (`frontend/index.html`, see [frontend/README.md](../frontend/README.md))
    - <http://localhost:8000/docs>: interactive API docs. Click an endpoint → **Try it out** → **Execute**
    - <http://localhost:8000/health>: should show `{"status":"ok"}`
 
@@ -124,7 +130,7 @@ All commands start in the **repo root** (`IoT_final_project_2026/`).
    DB_TOKEN=<the token from deploy step 3>   # secret: only in .env, never in the repo
    ```
 
-3. Install the packages again (`influxdb-client` is new) and start the server as in steps 2 and 4 above.
+3. Start the server as in step 4 above.
 
 4. Send a press with the current time and check that it is in the database:
 
@@ -162,6 +168,28 @@ They don't need InfluxDB: `conftest.py` gives every test an empty in-memory stor
 ```bash
 pytest -v tests/test_influx_integration.py
 ```
+
+`tests/test_mqtt_integration.py` does the same with a real Mosquitto: skipped when no broker answers at `BROKER_HOST:BROKER_PORT`, and it uses a random `station_id`, so the real station's topics are not touched.
+
+| Test file | Tests |
+|---|---|
+| `conftest.py` | Shared setup: fixed test settings, in-memory store, fake MQTT broker, no internet, test login |
+| `test_api.py` | The endpoints |
+| `test_rules.py` | Time-zone logic and resend detection |
+| `test_storage.py` | How records are built, progress restore rule |
+| `test_config.py` | Reading settings from the environment |
+| `test_settings.py` | `GET` / `PUT /settings` and their effect (#27) |
+| `test_rewards.py` | The `rewards` measurement, one point per unlock (#41) |
+| `test_local_device.py` | `POST /presses` and `/readings` only from the Pi itself |
+| `test_auth.py`, `test_operations.py` | Password hash, sessions, login and operations endpoints (#60) |
+| `test_mqtt.py` | MQTT commands, station status, Pi health (#34) |
+| `test_conditions.py` | Good / fair / poor levels |
+| `test_dashboard.py` | `GET /api/dashboard` (#33) |
+| `test_analytics.py`, `test_report.py` | Report statistics and `GET /report` (#44) |
+| `test_weather.py` | Outdoor weather from Open-Meteo (#36), with `weather_sample.json` |
+| `test_air_quality.py` | Official air quality (#47), with `air_quality_sample.json` |
+| `test_alerts.py` | ntfy alerts (#42) |
+| `test_influx_integration.py`, `test_mqtt_integration.py` | Against a real InfluxDB / Mosquitto (skipped when not reachable) |
 
 ## Good to know
 

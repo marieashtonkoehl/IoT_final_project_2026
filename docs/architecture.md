@@ -79,7 +79,7 @@ Nothing else runs from cron. Timed sensor readings happen inside the device scri
 
 - **Editable settings** (cooldown, daily cap, presses per plant) are stored in InfluxDB, measurement `settings`. Each change is a new point. The newest point is the current setting. `.env` gives the start values, used only when there is no `settings` point yet; after that InfluxDB wins and later `.env` changes are ignored (issue #27).
 - **Login**: one shared login for operators and partners. One username (`OPERATOR_USERNAME`) and one password hash (`OPERATOR_PASSWORD_HASH`, PBKDF2-SHA256, made with `scripts/hash_password.py`) in `.env` on the Pi, never the plain password (issue #60). **Already set on the Pi**; the password is shared privately within the team, never in the repo, chat or wiki. Don't make a new hash on the Pi: that changes the password for everyone. Change it only when the whole team agreed. `POST /login` starts a session: a random token in the cookie `session` (HttpOnly, SameSite=Strict, Path=/, 8 h). The cookie is not Secure because we use plain http: opened directly at `http://<pi-ip>:8000` on the Wi-Fi, the login and the session cookie are sent unencrypted, so anyone on the same network could read them. Fine for the demo on our own network, not for a public network; an SSH tunnel (or https) would encrypt it. Sessions are kept in the back end's memory only, so they end after 8 h or when the back end restarts. Empty or invalid hash → nobody can log in (ERROR "login disabled" in the log at start).
-- **What needs the login**: `GET` / `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Without a valid session → `401 {"detail": "Login required"}`. The read-only endpoints (`/status`, `/conditions`, `/api/dashboard`, `/report`, `/pi-status`) and `/health` are open for now (still to decide); the device endpoints (`/presses`, `/readings`) have no login but are only accepted from the Pi itself (127.0.0.1 / ::1), else `403`.
+- **What needs the login**: `GET` / `PUT /settings`, `POST /locker/unlock`, `GET /operator-actions`. Without a valid session → `401 {"detail": "Login required"}`. The read-only endpoints (`/status`, `/conditions`, `/api/dashboard`, `/report`, `/pi-status`, `/air-quality`, `/weather`) and `/health` need no login. The device endpoints (`/presses`, `/readings`) need no login but only accept requests from the Pi itself (127.0.0.1 / ::1), else `403`.
 - **Action log**: real settings changes (a `PUT /settings` with the same values as now is not logged) and manual unlocks are logged in measurement `operator_actions`: what and when (not who, because the login is shared). Logins are not written there, only to `backend.log`.
 - Possible next step: separate accounts per person, so the log can also record who did what.
 - **Read interval per sensor** comes from `.env` (set after Sprint 1 tests).
@@ -87,14 +87,14 @@ Nothing else runs from cron. Timed sensor readings happen inside the device scri
 
 ## REST endpoints
 
-All return JSON. Paths and parameters (to confirm). The full list will be in the OpenAPI docs (`/docs`, exported to `docs/openapi.json`, issue #51).
+All return JSON. These are all the routes of `backend/app/main.py`. Full request and response formats: the OpenAPI docs at `/docs` on the running back end, exported to [openapi.json](openapi.json) (issue #51; how to regenerate it: [docs/README.md](README.md)).
 
 Used by the device script. **Only from the Pi itself** (loopback, 127.0.0.1 / ::1), else `403 {"detail": "Only the device on the Pi may send this"}`: the back end listens on `0.0.0.0` for the web page, and without this anyone on the same Wi-Fi could send presses and earn plants. The device script uses `API_URL=http://localhost:8000`; requests through an SSH tunnel also count as local (they need an SSH login to the Pi).
 
-| Method | Path | What it does |
-|---|---|---|
-| POST | `/presses` | One button press with all readings (issue #26). Returns result and progress |
-| POST | `/readings` | Timed sensor readings and passer-by count |
+| Method | Path | Login | What it does |
+|---|---|---|---|
+| POST | `/presses` | – (Pi only) | One button press with all readings (issue #26). Returns result and progress |
+| POST | `/readings` | – (Pi only) | Timed sensor readings and passer-by count |
 
 Used by the web page. **Login** = needs the cookie from `POST /login`, else `401`. The page calls these with `fetch()` on the same server, so the browser sends the cookie on its own (`credentials: "same-origin"`, the default).
 
@@ -110,18 +110,13 @@ Used by the web page. **Login** = needs the cookie from `POST /login`, else `401
 | GET | `/status` | – | Progress (`count` / `presses_per_plant`), last press, presses today (`presses_today`, since local midnight), station status, locker state |
 | GET | `/conditions` | – | Latest value of every sensor + good / fair / poor level (issue #32) + `soil_dry` for the "Please water the plants" reminder (#43) |
 | GET | `/api/dashboard?range=24h\|7d\|30d` | – | Newest value of every sensor + its timestamp, accepted presses per local day (Europe/Madrid), condition series averaged per window: 10 min (24 h) / 1 h (7 d) / 6 h (30 d), times in local time (issue #33) |
-| GET | `/presses/summary?group=day\|hour&from=&to=` | to decide | Presses per day or per hour of day, by result |
-| GET | `/history/{field}?from=&to=&every=` | to decide | Time series for one sensor field (e.g. `temperature_c`), averaged per `every` (e.g. `15m`) |
-| GET | `/footfall?from=&to=` | to decide | Passer-by counts per interval |
-| GET | `/rewards?from=&to=` | to decide | Unlocks: time, trigger, presses in cycle |
 | GET | `/pi-status` | – | Latest Pi health: CPU temperature, load, disk, and when it was measured (issue #38) |
 | GET | `/weather` | – | Newest outdoor weather from Open-Meteo (cache, never a live call): `temp_c`, `humidity_pct`, `precipitation_mm`, `wind_kmh`, `cloud_cover_pct`, `weather_code`, `is_day`, `observed_at`, `fetched_at`, `stale` (older than 1 h), `source` (`Open-Meteo`), `attribution` ("Weather data by Open-Meteo.com", the page must show it) + `attribution_url`. Nothing fetched yet → still `200`, values `null`, `stale: true` (issue #36) |
 | GET | `/report?range=24h\|7d\|30d` | – | Analytics report over today (`24h`: local 00:00 until now) or the last 7 or 30 local days (default `30d`, anything else → `422`): presses per day (total, average, median, best day), median and average presses per clock hour, one entry per day (presses, passers-by, plants, presses per 100 passers-by, sensor averages), sensor averages over the range, Monday-start weeks with the change in presses, plant totals. `503` when InfluxDB is down. See [Analytics report](#analytics-report) (issue #44) |
 | GET | `/air-quality` | – | Newest official outdoor air quality of Open Data Euskadi station `OFFICIAL_AQ_STATION` (default `60` = MAZARREDO, Bilbao): `level` (e.g. `Muy buena`), `pollutants`, `measured_at`, `cached`, `stale`, `error`, `disclaimer`. Cached for `AQ_CACHE_SECONDS` (default 30 min); API down → old value with `stale: true`, or `available: false`. Always `200` (issue #47) |
 
 - FastAPI also serves the web page (`frontend/`) and the OpenAPI docs (`/docs`), on the same server as the API.
-- For now, `/api/dashboard` covers what `/presses/summary` and `/history/{field}` were planned for (presses per day, sensor history). Those two are not built yet.
-- `from` / `to` are ISO 8601 UTC timestamps. Charts show the last 24 h by default; a picker switches to 7 d or 30 d.
+- Charts show the last 24 h by default; a picker switches to 7 d or 30 d (`range` of `/api/dashboard` and `/report`).
 - Live gauges and status: the web page polls `/status` and `/conditions` every 5 s (`GAUGE_REFRESH_MS` at the top of the page script in `index.html`). It loads `/api/dashboard` (the charts) and `/report` (the #45 charts and the Report section, #114) only on opening and when the range changes: `/report` for the selected range (`24h` = today) plus `/report?range=30d` for "plants planted (last 30 days)"; with 30 d it is one request. `/air-quality` and `/weather` are polled every 10 min (`WEATHER_REFRESH_MS`); the back end itself refreshes the weather from Open-Meteo every 15 min, so polling `/weather` more often would show nothing new.
 
 ## Analytics report
@@ -186,8 +181,8 @@ Commands use QoS 1, so the device may receive the same command twice. Each comma
 - **Device script start**: the device script always moves the latch to "locked" when it starts, then publishes station status with `locker: locked`. So the locker cannot stay open after a crash or power loss.
 - **Daily cap reset**: the daily cap counts accepted presses per calendar day in Europe/Madrid time and resets at local midnight. All timestamps are still stored in UTC.
 
-## Open decisions
+## Decided not to build
 
-| Topic | Options / current plan | Issue |
+| Topic | Decision | Issue |
 |---|---|---|
-| Edge AI | Flag suspicious press bursts (presses vs footfall), model from Lab 6. Runs in the device script or the back end | #48 |
+| Edge AI | Flagging suspicious press bursts (presses vs footfall) was decided not to be built: it would not add anything to the MVP in our case | #48 |

@@ -33,12 +33,12 @@ Pick an issue → make a branch → commit → push → open a PR → teammate r
 |---|---|---|
 | Sprint 1 | 3 Nov → **17 Nov** (Sprint Review 1) | Repo + board set up, architecture, every sensor and actuator tested |
 | Sprint 2 | 17 Nov → **3 Dec** (Sprint Review 2) | One full flow live: button press → database → dashboard |
-| Sprint 3 | 3 Dec → **11 Dec** (MVP + release `v1.0`) | Locker cycle, alerts, analytics, map, documentation |
+| Sprint 3 | 3 Dec → **11 Dec** (MVP + release `v1.0.0`) | Locker cycle, alerts, analytics, map, documentation |
 | Demo | week of 14 Dec | 15-min live demo |
 
 Each sprint is a **milestone** on GitHub. An issue in the milestone "Sprint 2" is planned for Sprint 2.
 
-⚠️ The instructor follows the **commit history**: small, regular commits from everyone count more than a big push in the last week. Commits after the `v1.0` tag on 11 Dec are not graded.
+⚠️ The instructor follows the **commit history**: small, regular commits from everyone count more than a big push in the last week. Commits after the `v1.0.0` tag on 11 Dec are not graded.
 
 ---
 
@@ -304,12 +304,14 @@ Where things go:
 |---|---|
 | `device/` | The script that runs on the Raspberry Pi: reads the sensors, drives the LED bar and servo |
 | `device/tests/` | One small test script per sensor / actuator |
+| `device/unit_tests/` | pytest tests for the device logic (no hardware needed) |
 | `backend/` | Things *about* the server: its README, the list of Python packages it needs, tests |
 | `backend/app/` | The server code itself: API, rules, storage, external APIs |
+| `backend/tests/` | pytest tests for the back end |
 | `frontend/` | The web page (progress, conditions, map) |
 | `deploy/` | Setup files and instructions for running the station on the Pi |
-| `docs/` | Architecture, data model, diagrams |
-| `scripts/` | Helper scripts around the project (e.g. Pi status report) |
+| `docs/` | Architecture, data model, wiring, exported OpenAPI spec |
+| `scripts/` | Helper scripts around the project (Pi status report, login password hash) |
 | `.github/` | GitHub settings: issue templates and the pull request template |
 
 ### About `deploy/`

@@ -11,7 +11,18 @@ Setup files and instructions for running the station **on the Raspberry Pi**. Ev
 | `pollinator-device.service` | systemd unit for the device script (`device/station.py`): starts at boot after the clock is synced, restarts on crash |
 | crontab line | Runs `scripts/pi_health.py` every 5 min with the project's `.venv` Python. See [Pi status script](#pi-status-script-cron-38) |
 
-Secrets (token, passwords) come only from `.env` in the repo root (template: `.env.example`), never from files in this folder.
+Secrets (token, passwords) come only from `.env` in the repo root (template: [.env.example](../.env.example)), never from files in this folder.
+
+Settings used here:
+
+| Setting | Used by |
+|---|---|
+| `DB_ADMIN_USER`, `DB_ADMIN_PASSWORD`, `DB_ORG`, `DB_BUCKET`, `DB_TOKEN` | `compose.yaml`: InfluxDB setup on its very first start (all required) |
+| `DB_URL`, `DB_ORG`, `DB_BUCKET`, `DB_TOKEN` | Back end: connection to InfluxDB |
+| `BROKER_HOST`, `BROKER_PORT` | Back end, device script and Pi status script: connection to Mosquitto |
+| `STATION_ID`, `LOG_DIR` | Back end, device script and Pi status script |
+
+All other settings belong to the back end or the device script: see [backend/README.md](../backend/README.md), [device/README.md](../device/README.md#settings-env).
 
 **How compose finds `.env`:** Docker Compose only reads a `.env` next to `compose.yaml`. So `deploy/.env` is a link to the root `.env` (step 3). One `.env` for the whole project, and every `docker compose` command works without extra options. The link is ignored by git.
 
@@ -82,8 +93,6 @@ cd ~/IoT_final_project_2026
 git pull                          # gets latest version
 ```
 
-Until #24 is merged, also run `git switch chore/24-influxdb-mosquitto-docker` (after `git pull`).
-
 ### 3. `.env` and the link
 
 ```bash
@@ -100,7 +109,7 @@ ln -s ../.env deploy/.env   # lets compose (in deploy/) read the root .env
 ls -l deploy/.env           # expected: ... deploy/.env -> ../.env
 ```
 
-!! InfluxDB reads these values **only on its very first start**. Changing the token or password in `.env` later does nothing, unless you start fresh (step 7)!! 
+Note: InfluxDB reads these values **only on its very first start**. Changing the token or password in `.env` later does nothing, unless you start fresh (step 7).
 
 ### 4. Data folders
 
