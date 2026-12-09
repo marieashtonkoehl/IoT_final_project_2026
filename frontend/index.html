@@ -405,7 +405,7 @@
       <h2>How it works</h2>
       <div class="st-steps">
         <div class="st-step"><span class="num">1</span><h3>Spot a pollinator</h3><p>A bee, a butterfly or a hoverfly in the flower bed next to the station.</p></div>
-        <div class="st-step"><span class="num">2</span><h3>Press the button</h3><p>Each press is one sighting. A short cooldown and a daily limit keep the count honest.</p></div>
+        <div class="st-step"><span class="num">2</span><h3>Press the button</h3><p>Each press is one sighting. A short cooldown and a daily limit keep the count honest. At night the button sleeps.</p>
         <div class="st-step"><span class="num">3</span><h3>Watch the lights fill</h3><p>The LED bar shows how many sightings are still needed for the next plant.</p></div>
         <div class="st-step"><span class="num">4</span><h3>Take a plant home</h3><p>When the bar is full, the locker opens by itself and locks again a moment later.</p></div>
       </div>
@@ -434,7 +434,7 @@
       <div class="st-flow">
         <div class="box"><b>Sensors and button</b><span>Grove sensors, button, LED bar and servo latch</span></div>
         <div class="arrow" aria-hidden="true">→</div>
-        <div class="box"><b>Raspberry Pi 5</b><span>Device script reads every 10 s, keeps presses safe offline</span></div>
+        <div class="box"><b>Raspberry Pi 5</b><span>Device script reads the sensors at set intervals (every 10 s in our demo, 1–15 min in normal use), keeps presses safe offline</span></div>
         <div class="arrow" aria-hidden="true">→</div>
         <div class="box"><b>REST and MQTT</b><span>Presses and readings over REST, status and commands over MQTT</span></div>
         <div class="arrow" aria-hidden="true">→</div>
@@ -1353,7 +1353,7 @@ const STATION_PARTS = [
     text:"Measures volatile organic compounds (TVOC) and eCO2 next to the plants. Its baseline is saved every hour, so it stays accurate after a restart.",
     live:c => [val(c.tvoc_ppb, 0, "ppb TVOC"), val(c.eco2_ppm, 0, "ppm eCO2")] },
   { n:"3", x:55.5, y:18.6, name:"Light sensor", where:"Grove HAT A0",
-    text:"Measures how bright it is. Together with temperature and humidity it decides whether it is a good moment for pollinators.",
+    text:"Measures how bright it is. Together with temperature and humidity it decides whether it is a good moment for pollinators. At night (below about 10 % light) the station sleeps: the LEDs go off and presses are not counted.",
     live:c => [val(c.light_pct, 0, "% light")] },
   { n:"4", x:55.5, y:35.9, name:"BME280 climate sensor", where:"I2C 0x76",
     text:"Temperature, humidity and air pressure. The humidity also corrects the SGP30.",
@@ -1365,7 +1365,7 @@ const STATION_PARTS = [
     text:"Ten LEDs show how close the station is to the next plant.",
     live:(c, st) => [st && st.count != null && st.presses_per_plant ? `${st.count} of ${st.presses_per_plant} sightings` : null] },
   { n:"7", x:11.4, y:47.3, name:"Sighting button", where:"Grove port D5",
-    text:"Visitors press it for every pollinator they see. Its light confirms that the press was counted.",
+    text:"Visitors press it for every pollinator they see. Its light shows that the press was registered.",
     live:(c, st) => [st && st.presses_today != null ? `${st.presses_today} presses today` : null] },
   { n:"8", x:11.7, y:56.9, name:"Plant locker", where:"Front panel",
     text:"Compartments with the plants. They stay closed until enough sightings are collected.",
