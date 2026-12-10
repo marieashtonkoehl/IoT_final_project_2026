@@ -29,3 +29,4 @@ Extra material outside the repo, in the [wiki](https://github.com/marieashtonkoe
 - [Setup](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2339-issue-%E2%80%90-Setup)
 - [API](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2339-issue-%E2%80%90-API)
 - [Team decisions (#58)](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2358-issue)
+- [Full-cycle test (#49)](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/Full%E2%80%90cycle-test)
