@@ -213,6 +213,7 @@ pytest, no Pi, InfluxDB or broker needed: back end from `backend/` (`pytest -v`)
 | [Wiki: Setup](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2339-issue-%E2%80%90-Setup) | Setup page of the wiki |
 | [Wiki: API](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2339-issue-%E2%80%90-API) | API page of the wiki |
 | [Wiki: Team decisions](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/%2358-issue) | Team decisions (#58) |
+| [Wiki: Full-cycle test](https://github.com/marieashtonkoehl/IoT_final_project_2026/wiki/Full%E2%80%90cycle-test) | Test checklist and results of the full-cycle test on the Pi (#49) |
 | [docs/architecture.md](docs/architecture.md) | System diagram, components, REST endpoints (with login), analytics report, data flows, what was decided not to build |
 | [docs/data-model.md](docs/data-model.md) | JSON messages, MQTT topics, InfluxDB measurements, retention and privacy |
 | [docs/wiring.md](docs/wiring.md) | Ports, GPIO pins and I2C addresses of every sensor and actuator |
